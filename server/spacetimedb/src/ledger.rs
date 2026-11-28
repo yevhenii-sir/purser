@@ -11,6 +11,7 @@ use crate::ctx::{tx_now_micros, Budget, Ctx};
 use crate::delivery_client;
 use crate::players::player_profile;
 use crate::stores;
+use crate::support::{admin_reinstate, admin_revoke};
 use crate::{game_app, product, purchase, purchase_log, GameApp, Product, Purchase, PurchaseLog, RetrySchedule};
 use purser_core::event::{delivery, event_type, reason, BillingEvent};
 use purser_core::model::{kind, status, store, StoreTx};
@@ -591,22 +592,55 @@ pub fn refund_amount(p: &Purchase) -> i64 {
 /// A purchase the store took back is valid again (Stripe: the merchant won the dispute; App Store:
 /// `REFUND_REVERSED`): its money counts again and it is granted again (reason `reinstated`),
 /// unless it is a subscription period that has ended meanwhile, which only gets its money back.
-/// Not for admin revokes.
+/// Not for admin revokes ([`reinstate_admin_revoke`]).
 pub fn reinstate(tx: &TxContext, mut p: Purchase, details: &str) -> Option<String> {
     let revoked = matches!(p.status.as_str(), status::REVOKE_PENDING | status::REVOKED);
     if !revoked || crate::support::revoked_by_admin(tx, &p.id) {
         return None;
     }
     crate::revenue::on_reinstate(tx, &p);
+    // The store's own reversal: its grant goes to integrations like any.
+    tx.db.admin_reinstate().purchase_id().delete(p.id.clone());
+    // The refund is undone: a later one says again how much it returns.
+    p.refund_share_milli = 0;
+    regrant(tx, p, details)
+}
+
+/// An admin's revoke is undone (`support::admin_reinstate_purchase`): the player owns the purchase
+/// again and the game gets `grant` (reason `reinstated`). The revoke was no refund, so revenue and
+/// integrations are not touched now either. A store refund is undone only by the store.
+/// `Ok(None)`: a subscription period that ended meanwhile, nothing to grant.
+pub fn reinstate_admin_revoke(tx: &TxContext, p: Purchase, details: &str) -> Result<Option<String>, String> {
+    match p.status.as_str() {
+        status::REVOKED => {}
+        status::REVOKE_PENDING => return Err("[ERR_NOT_REINSTATABLE] the revoke is still being delivered to the game: try again in a minute".into()),
+        other => return Err(format!("[ERR_NOT_REINSTATABLE] the purchase is {other}, not revoked")),
+    }
+    if !crate::support::revoked_by_admin(tx, &p.id) {
+        return Err("[ERR_NOT_REINSTATABLE] the store refunded or revoked it: only the store can undo that".into());
+    }
+    tx.db.admin_revoke().purchase_id().delete(p.id.clone());
+    Ok(regrant(tx, p, details))
+}
+
+/// Access back as it was before the revoke: a subscription's period end, a non-consumable's
+/// (0: for good).
+fn restore_access(p: &mut Purchase) {
+    match p.kind.as_str() {
+        kind::NON_CONSUMABLE => p.expires_at_ms = p.access_was_until_ms,
+        kind::SUBSCRIPTION if p.access_was_until_ms > 0 => p.expires_at_ms = p.access_was_until_ms,
+        _ => {}
+    }
+}
+
+/// A revoked row owned again: granted again (or `expired` when it is a subscription period that
+/// has ended meanwhile: `None`).
+fn regrant(tx: &TxContext, mut p: Purchase, details: &str) -> Option<String> {
     if p.was_granted {
         crate::wallet::on_reinstate(tx, &p);
     }
-    // The refund is undone: a later one says again how much it returns.
-    p.refund_share_milli = 0;
     let now = tx_now_micros(tx);
-    if p.kind != kind::CONSUMABLE && p.access_was_until_ms > 0 {
-        p.expires_at_ms = p.access_was_until_ms;
-    }
+    restore_access(&mut p);
     let ended = p.kind == kind::SUBSCRIPTION && p.access_until_ms() > 0 && p.access_until_ms() <= now / 1000;
     if ended {
         // Nothing to give back in the game: the period is over.
@@ -761,8 +795,11 @@ pub struct Step {
     store_auth: stores::Auth,
     /// Catalog id of the purchased product (webhook deliveries carry it).
     catalog_id: String,
-    /// A `verified` row granted again after a won dispute ([`reinstate`]).
+    /// A `verified` row granted again after a won dispute ([`reinstate`]) or an admin's revoke
+    /// undone ([`reinstate_admin_revoke`]).
     reinstated: bool,
+    /// The admin's case: no integration event, as its revoke sent none.
+    admin_reinstated: bool,
 }
 
 /// Outcome of [`lease`]: a step to [`run`], or the row as it is (nothing to do now).
@@ -802,7 +839,8 @@ fn prepare(tx: &TxContext, app: GameApp, row: Purchase) -> Lease {
     };
     let catalog_id = if delivers { crate::catalog_id_of(tx, &row.app_id, &row.product_id) } else { String::new() };
     let reinstated = row.was_granted && is_reinstated(&row);
-    Lease::Step(Box::new(Step { app, row, delivery, revoked_by_admin, store_auth, catalog_id, reinstated }))
+    let admin_reinstated = reinstated && tx.db.admin_reinstate().purchase_id().find(&row.id).is_some();
+    Lease::Step(Box::new(Step { app, row, delivery, revoked_by_admin, store_auth, catalog_id, reinstated, admin_reinstated }))
 }
 
 /// Takes the row for processing if it has pending work: hides it from the worker for
@@ -1076,7 +1114,7 @@ pub fn run_within(ctx: &mut impl Ctx, lease: Lease, budget: Budget) -> Option<Pu
 
 /// One step of a leased purchase; `next_step`: lease it again for the next step if this budget allows.
 fn run_step(ctx: &mut impl Ctx, step: Step, next_step: Option<Budget>) -> Lease {
-    let Step { app, row: p, delivery, revoked_by_admin, mut store_auth, catalog_id, reinstated } = step;
+    let Step { app, row: p, delivery, revoked_by_admin, mut store_auth, catalog_id, reinstated, admin_reinstated } = step;
     // The game gets the build as clients name it: its id in the store (`app_id`) and the store.
     let billing_event = |p: &Purchase, event: &str, why: &str, now_ms: i64| BillingEvent {
         app_id: app.store_app_id.clone(),
@@ -1090,7 +1128,9 @@ fn run_step(ctx: &mut impl Ctx, step: Step, next_step: Option<Budget>) -> Lease 
         status::VERIFIED => {
             let next = if p.store_action.is_empty() { status::COMPLETED } else { status::GRANTED };
             let why = if reinstated { reason::REINSTATED } else { p.reason.as_str() };
-            (Some(billing_event(&p, event_type::GRANT, why, now_ms)), next, Some(integrations::grant_kind(&p)))
+            // An admin's revoke undone: no integration event, as the revoke sent none.
+            let kind = (!admin_reinstated).then(|| integrations::grant_kind(&p));
+            (Some(billing_event(&p, event_type::GRANT, why, now_ms)), next, kind)
         }
         status::GRANTED => {
             return match stores::finish(ctx, &app, &p, &mut store_auth) {

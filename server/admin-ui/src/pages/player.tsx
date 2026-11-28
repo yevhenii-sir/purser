@@ -1,5 +1,5 @@
 import { useState, type ReactNode } from "react"
-import { ArrowRightLeftIcon, BanIcon, CheckIcon, CopyIcon, DownloadIcon, EraserIcon, GiftIcon, RefreshCwIcon, RotateCwIcon } from "lucide-react"
+import { ArrowRightLeftIcon, BanIcon, CheckIcon, CopyIcon, DownloadIcon, EraserIcon, GiftIcon, RefreshCwIcon, RotateCcwIcon, RotateCwIcon } from "lucide-react"
 import { toast } from "sonner"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -216,8 +216,9 @@ function RevokeDialog({ target, onClose, onDone }: {
           <DialogTitle>Revoke {target?.title}?</DialogTitle>
           <DialogDescription>
             The game receives <Mono>revoke</Mono> with reason <Mono>admin</Mono> and <Mono>/entitlements</Mono> drops the product.
-            This is not a refund: revenue and analytics stay as they are. A store purchase that is still active in the store comes
-            back if the player restores it.
+            This is not a refund: revenue and analytics stay as they are. The store still counts the purchase as bought, so the
+            player cannot buy a non-consumable or a running subscription again; <strong>Reinstate</strong> undoes the revoke. To
+            take the money back too, refund it in the store (Google Play: Refund) instead.
           </DialogDescription>
         </DialogHeader>
         <DialogBody className="space-y-4">
@@ -240,6 +241,17 @@ function RevokeDialog({ target, onClose, onDone }: {
       </DialogContent>
     </Dialog>
   )
+}
+
+/** Undoes an admin's revoke (`admin_reinstate_purchase`): the player owns the purchase again. */
+async function reinstate(p: ProfilePurchase, reload: () => void) {
+  const note = window.prompt(`Reinstate ${p.product_id} (${p.transaction_id})? The game receives grant with reason reinstated.\n\nNote for the purchase history (optional):`, "")
+  if (note === null) return
+  const r = await tryAct(() => proc<{ ok: boolean; status: string }>("admin_reinstate_purchase", p.id, note.trim()))
+  if (!r) return
+  if (r.status === "verified") toast.warning("Reinstated in the ledger; delivery to the game failed and is retried by the worker")
+  else toast.success(r.status === "expired" ? "Reinstated: the subscription period is over, nothing to grant" : "Reinstated")
+  reload()
 }
 
 function requeue(p: Purchase, reload: () => void) {
@@ -303,6 +315,11 @@ export function PlayerPage({ userId, go }: PageProps & { userId: string }) {
         <Button size="sm" variant="ghost" className="text-destructive" title="Revoke"
           onClick={() => setRevoke({ title: `${p.product_id} (${p.transaction_id})`, purchases: [p] })}>
           <BanIcon />
+        </Button>
+      )}
+      {p.status === "revoked" && p.admin_revoke && (
+        <Button size="sm" variant="ghost" title="Reinstate: undo the admin revoke" onClick={() => reinstate(p, reload)}>
+          <RotateCcwIcon />
         </Button>
       )}
     </div>

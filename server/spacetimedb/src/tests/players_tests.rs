@@ -79,6 +79,54 @@ fn admin_revoke_reaches_the_game_but_is_not_a_refund() {
     assert_eq!(profile(&w, "player-1")["purchases"][0]["admin_revoke"]["note"], "chargeback by email");
 }
 
+fn admin_reinstate(w: &World, purchase_id: &str) -> Value {
+    serde_json::from_str(&crate::support::admin_reinstate_purchase(&mut w.ctx(), purchase_id.into(), "revoked by mistake".into())).unwrap()
+}
+
+#[test]
+fn an_admin_revoke_is_undone_without_touching_revenue_or_integrations() {
+    let w = World::new();
+    price_products(&w, "USD");
+    w.as_admin(false);
+    connect(&w, "tenjin", json!({}));
+    w.set_secret(secret_name::TENJIN_SDK_KEY, "tenjin-key");
+    w.verify("player-1", "no_ads");
+    let events = outbox(&w).len();
+    let gross = || revenue_rows(&w).values().map(|r| r.3).sum::<i64>();
+    let paid = gross();
+    assert!(admin_reinstate(&w, LEDGER_ID)["error"].as_str().unwrap().contains("ERR_NOT_REINSTATABLE"), "not revoked");
+    admin_revoke(&w, LEDGER_ID);
+
+    assert_eq!(admin_reinstate(&w, LEDGER_ID), json!({ "ok": true, "status": "completed" }));
+    assert_eq!(w.reducer_calls().last().unwrap(), "billing_grant player-1 reinstated");
+    assert_eq!(w.entitlements("player-1")["non_consumables"], json!(["no_ads"]), "owned for good again");
+    assert_eq!(w.purchase().expires_at_ms, 0);
+    assert_eq!(outbox(&w).len(), events, "no purchase event: the revoke sent none either");
+    assert_eq!(gross(), paid, "counted once");
+    rebuild_revenue(&w);
+    assert_eq!(gross(), paid);
+    assert!(profile(&w, "player-1")["purchases"][0]["admin_revoke"].is_null());
+
+    // Revoked again and reinstated again: the same path.
+    admin_revoke(&w, LEDGER_ID);
+    assert_eq!(admin_reinstate(&w, LEDGER_ID)["status"], "completed");
+}
+
+#[test]
+fn only_the_store_undoes_its_own_refund() {
+    let w = World::new();
+    w.as_admin(false);
+    w.verify("player-1", "no_ads");
+    w.ctx().tx(|tx| {
+        let p = tx.db.purchase().id().find(LEDGER_ID.to_string()).unwrap();
+        crate::ledger::mark_inactive(tx, p, status::REVOKE_PENDING, 0, "google refund");
+    });
+    w.run_worker();
+    assert_eq!(w.purchase().status, status::REVOKED);
+    let out = admin_reinstate(&w, LEDGER_ID);
+    assert!(out["error"].as_str().unwrap().contains("only the store"), "{out}");
+}
+
 #[test]
 fn admin_revoke_is_retried_by_the_worker_and_refused_for_products_the_player_does_not_own() {
     let w = World::new();

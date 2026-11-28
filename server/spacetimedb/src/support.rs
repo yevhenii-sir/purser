@@ -32,6 +32,17 @@ pub struct AdminRevoke {
     pub at_micros: i64,
 }
 
+/// A purchase an admin reinstated after their revoke (`admin_reinstate_purchase`): its grant sends
+/// no integration event. Removed when the purchase is revoked again or the store reinstates it.
+#[spacetimedb::table(accessor = admin_reinstate, cache_policy = required_in_memory)]
+pub struct AdminReinstate {
+    #[primary_key]
+    pub purchase_id: String,
+    pub by: Identity,
+    pub note: String,
+    pub at_micros: i64,
+}
+
 pub fn revoked_by_admin(tx: &ReducerContext, purchase_id: &str) -> bool {
     tx.db.admin_revoke().purchase_id().find(purchase_id.to_string()).is_some()
 }
@@ -114,6 +125,7 @@ pub fn revoke_row(tx: &TxContext, p: Purchase, reason: &str, by: &str) -> Result
     let now = tx_now_micros(tx);
     let details = format!("revoked by {by}{}", if note.is_empty() { String::new() } else { format!(": {note}") });
     let id = ledger::mark_revoked_by_admin(tx, p, now / 1000, &details);
+    tx.db.admin_reinstate().purchase_id().delete(purchase_id.clone());
     tx.db.admin_revoke().purchase_id().delete(purchase_id.clone());
     tx.db.admin_revoke().insert(AdminRevoke { purchase_id, by: tx.sender(), note, at_micros: now });
     Ok(id)
@@ -126,6 +138,38 @@ pub fn revoke_row(tx: &TxContext, p: Purchase, reason: &str, by: &str) -> Result
 #[spacetimedb::procedure]
 pub fn admin_revoke_purchase(ctx: &mut ProcedureContext, purchase_id: String, reason: String) -> String {
     match ctx.tx(|tx| revoke(tx, &purchase_id, &reason)) {
+        Ok(changed) => {
+            if let Some(id) = changed {
+                ledger::advance(ctx, &id, Budget::new(ctx, crate::ctx::REQUEST_BUDGET_SECS));
+            }
+            let status = ctx.tx(|tx| tx.db.purchase().id().find(&purchase_id).map(|p| p.status));
+            json!({ "ok": true, "status": status }).to_string()
+        }
+        Err(e) => json!({ "error": e }).to_string(),
+    }
+}
+
+/// Undoes an admin's revoke: the player owns the purchase again and the game gets `grant` (reason
+/// `reinstated`). For a revoke made by mistake, or one the store never followed (an App Store
+/// purchase stays bought: the player cannot buy it again). Only admin revokes: a store refund is
+/// undone by the store. Returns `{"ok": true, "status": "<ledger status>"}`.
+#[spacetimedb::procedure]
+pub fn admin_reinstate_purchase(ctx: &mut ProcedureContext, purchase_id: String, note: String) -> String {
+    let done = ctx.tx(|tx| {
+        let who = crate::access::require_scoped(tx, purser_core::roles::Cap::Support)?;
+        crate::access::audit(tx, &who, "admin_reinstate_purchase", &purchase_id, &note);
+        let p = tx.db.purchase().id().find(purchase_id.clone()).ok_or("[ERR_PURCHASE_NOT_FOUND] Unknown purchase")?;
+        who.check_app(tx, &p.app_id)?;
+        let note: String = note.trim().chars().take(500).collect();
+        let details = format!("reinstated by admin {}{}", tx.sender(), if note.is_empty() { String::new() } else { format!(": {note}") });
+        let id = ledger::reinstate_admin_revoke(tx, p, &details)?;
+        if id.is_some() {
+            tx.db.admin_reinstate().purchase_id().delete(purchase_id.clone());
+            tx.db.admin_reinstate().insert(AdminReinstate { purchase_id: purchase_id.clone(), by: tx.sender(), note, at_micros: tx_now_micros(tx) });
+        }
+        Ok::<_, String>(id)
+    });
+    match done {
         Ok(changed) => {
             if let Some(id) = changed {
                 ledger::advance(ctx, &id, Budget::new(ctx, crate::ctx::REQUEST_BUDGET_SECS));
