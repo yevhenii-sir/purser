@@ -77,18 +77,33 @@ const INITIAL: WizardState = {
 /** Store keys entered in step 3, per store and developer account. */
 const keyId = (store: string, account: string, name: string) => `${store}|${account}|${name}`
 
+/** Where a store key of a group comes from now: its own (the account's, the builds' or, for the
+ * default account, default's), only the shared default of another account, or nowhere. */
+type KeySource = "own" | "inherited" | "none"
+
 /** A secret of a step, with whether it is stored already. */
 function SecretInput({ label, value, onChange, isSet, file, hint }: {
   label: string
   value: string
   onChange: (v: string) => void
-  isSet: boolean
+  isSet: boolean | KeySource
   file?: boolean
   hint?: ReactNode
 }) {
+  const source: KeySource = isSet === true ? "own" : isSet === false ? "none" : isSet
   return (
     <Field
-      label={<span className="flex items-center gap-2">{label}{isSet && <Tone tone="ok">set, leave empty to keep</Tone>}</span>}
+      label={
+        <span className="flex flex-wrap items-center gap-2">
+          {label}
+          {source === "own" && <Tone tone="ok">set, leave empty to keep</Tone>}
+          {source === "inherited" && (
+            <span title="Only default has this key: it is another account's. The value typed here is saved for this account only.">
+              <Tone tone="warn">from default: another account's key</Tone>
+            </span>
+          )}
+        </span>
+      }
       hint={hint}
     >
       <SecretField value={value} onChange={onChange} file={file} />
@@ -143,6 +158,30 @@ function Wizard({ existing, onClose, onChange }: { existing?: AppGroup; onClose:
   const allAccounts = accountsOf(known || [])
   const storeOfBuild = (b: Build): StoreInfo => storeOf(b)
   const has = (name: string, b: Build) => !!creds && [keyOf(b), b.account || "default", "default"].some((s) => creds.has(`${s}/${name}`))
+  /** Where `name` comes from for the builds of a key group (see `KeySource`). */
+  const sourceOf = (name: string, account: string, builds: Build[]): KeySource => {
+    if (!creds) return "none"
+    let inherited = false
+    for (const b of builds) {
+      const acc = b.account || "default"
+      if (creds.has(`${keyOf(b)}/${name}`) || (acc !== "default" && creds.has(`${acc}/${name}`))) continue
+      if (!creds.has(`default/${name}`)) return "none"
+      if (account !== "default") inherited = true
+    }
+    return inherited ? "inherited" : "own"
+  }
+  /** Builds outside this wizard that read `name` from default: saving it there changes their key. */
+  const defaultUsers = (name: string) => {
+    if (!creds?.has(`default/${name}`)) return []
+    const here = new Set(apps().map(keyOf))
+    return (known || []).filter((a) => {
+      const acc = a.account || "default"
+      return !here.has(a.app_id)
+        && storeOf(a).secrets.some((s) => s.name === name)
+        && !creds.has(`${a.app_id}/${name}`)
+        && !(acc !== "default" && creds.has(`${acc}/${name}`))
+    })
+  }
   const setBuild = (i: number, patch: Partial<Build>) => setW((s) => ({ ...s, builds: s.builds.map((b, j) => (j === i ? { ...b, ...patch } : b)) }))
   /** Store keys to ask for: one group per store and developer account. */
   const keyGroups = () => {
@@ -239,6 +278,17 @@ function Wizard({ existing, onClose, onChange }: { existing?: AppGroup; onClose:
           setGenerated((g) => ({ ...g, webhook_secret: secret }))
         }
       } else if (step === 2 && canKeys) {
+        // A key typed for the default account replaces the one other apps read from default.
+        const replaced = keyGroups().flatMap((g) => g.account !== "default" ? [] : g.store.secrets
+          .filter((spec) => spec.account_wide && (keys[keyId(g.store.id, g.account, spec.name)] || "").trim())
+          .map((spec) => ({ spec, users: defaultUsers(spec.name) }))
+          .filter((x) => x.users.length > 0))
+        if (replaced.length && !window.confirm(
+          replaced.map((x) => `${x.spec.label} in default is used by ${x.users.map((a) => `${buildLabel(a)} ${a.store_app_id}`).join(", ")}.`).join("\n") +
+          "\n\nSaving replaces it for them too. For an app of another developer account, Cancel and pick a Developer account for its builds in the first step.",
+        )) {
+          return // the finally below ends the busy state
+        }
         // Account-wide store keys go to the developer account; a build's own keys to the build.
         for (const g of keyGroups()) {
           for (const spec of g.store.secrets.filter((x) => x.need !== "optional")) {
@@ -477,7 +527,7 @@ function Wizard({ existing, onClose, onChange }: { existing?: AppGroup; onClose:
               <ul className="space-y-1 text-sm">
                 {keyGroups().map((g) => {
                   const specs = g.store.secrets.filter((x) => x.need !== "optional" && x.name !== g.store.notify_secret)
-                  const missing = specs.filter((spec) => !g.builds.every((b) => has(spec.name, b)))
+                  const missing = specs.filter((spec) => sourceOf(spec.name, g.account, g.builds) !== "own")
                   return (
                     <li key={`${g.store.id}|${g.account}`}>
                       <span className="font-medium">{g.store.name}</span>
@@ -504,12 +554,21 @@ function Wizard({ existing, onClose, onChange }: { existing?: AppGroup; onClose:
                     <h3 className="text-sm font-medium">
                       {g.store.name}{g.account !== "default" && <span className="font-normal text-muted-foreground"> · account {g.account}</span>}
                     </h3>
-                    {specs.map((spec) => (
-                      <SecretInput key={spec.name} label={spec.label} file={spec.file}
-                        value={keys[keyId(g.store.id, g.account, spec.name)] || ""}
-                        onChange={(v) => setKeys((k) => ({ ...k, [keyId(g.store.id, g.account, spec.name)]: v }))}
-                        isSet={g.builds.every((b) => has(spec.name, b))} />
-                    ))}
+                    {specs.map((spec) => {
+                      const value = keys[keyId(g.store.id, g.account, spec.name)] || ""
+                      const users = g.account === "default" && spec.account_wide && value.trim() ? defaultUsers(spec.name) : []
+                      return (
+                        <SecretInput key={spec.name} label={spec.label} file={spec.file} value={value}
+                          onChange={(v) => setKeys((k) => ({ ...k, [keyId(g.store.id, g.account, spec.name)]: v }))}
+                          isSet={sourceOf(spec.name, g.account, g.builds)}
+                          hint={users.length > 0 && (
+                            <span className="text-amber-600 dark:text-amber-400">
+                              Replaces the default key of {users.map((a) => `${buildLabel(a)} ${a.store_app_id}`).join(", ")}. For an app of another
+                              developer account, go Back and pick its Developer account instead.
+                            </span>
+                          )} />
+                      )
+                    })}
                     <p className="text-xs text-muted-foreground">
                       Where to get {specs.length > 1 ? "these" : "it"}: docs/store-setup.md, {g.store.name}.
                       {g.store.notify_secret && " The secret of the notification URL is generated for you."}

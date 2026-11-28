@@ -6,6 +6,10 @@
 
 - **Reinstate** on the player page (`admin_reinstate_purchase`): undoes an admin's revoke, which the store never follows (an App Store non-consumable stays bought, so the player could not buy it again). The game receives `grant` with reason `reinstated`; revenue and integrations stay as they are, as the revoke left them; a subscription period that ended meanwhile is only marked expired. A store refund is undone by the store only. New table `admin_reinstate` (migrates in place). The revoke dialog says the store keeps the purchase and points to a store refund for taking the money back.
 
+### Fixed
+
+- The Add an app wizard's Store keys step called a key "set" when only default had it: for a build of another developer account that is another account's key, marked **from default: another account's key** now. A key typed for a build on the default account replaced the one every other app reads from default without a word: the field names those apps, and saving asks first.
+
 ## 0.15.0 - 2026-11-28
 
 **In short:** a build is its store and its id in the store, so Google Play and App Store builds may share a bundle id; a catalog import maps store ids to the app's products and brings store listings and App Store prices; currencies the ECB does not publish (UAH, VND, ...) get market rates; GA4, Amplitude and Mixpanel events land in the player's session and on the player their SDKs know; the Unity package keeps Unity IAP in stripped IL2CPP builds and restores owned purchases on the first launch.
