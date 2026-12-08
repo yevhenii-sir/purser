@@ -19,7 +19,7 @@ Pick one of the three ways below. Maincloud is the fastest.
 
 With a SpacetimeDB account there is nothing to host. The module is live a few seconds after the publish.
 
-1. Install the [SpacetimeDB CLI](https://spacetimedb.com/install) 2.16.3 or newer.
+1. Install the [SpacetimeDB CLI](https://spacetimedb.com/install) 2.17.0 or newer.
 2. Sign in with `spacetime login`.
 3. Download the module from the [latest release](https://github.com/yevhenii-sir/purser/releases/latest) and publish it. Run these commands outside a SpacetimeDB project folder:
 

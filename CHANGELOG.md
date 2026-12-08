@@ -6,6 +6,10 @@
 
 - **Reinstate** on the player page (`admin_reinstate_purchase`): undoes an admin's revoke, which the store never follows (an App Store non-consumable stays bought, so the player could not buy it again). The game receives `grant` with reason `reinstated`; revenue and integrations stay as they are, as the revoke left them; a subscription period that ended meanwhile is only marked expired. A store refund is undone by the store only. New table `admin_reinstate` (migrates in place). The revoke dialog says the store keeps the purchase and points to a store refund for taking the money back.
 
+### Changed
+
+- SpacetimeDB 2.17.0 (was 2.16.3; publish to a 2.17.0+ server, the Docker image and CI use it; publishes in place). The server's Wasmtime 48 closes the host's open security advisories, and `spacetimedb_idc` delivery keeps up to 16 calls in flight to the game's database instead of one. The module's code does not change.
+
 ### Fixed
 
 - The Add an app wizard's Store keys step called a key "set" when only default had it: for a build of another developer account that is another account's key, marked **from default: another account's key** now. A key typed for a build on the default account replaced the one every other app reads from default without a word: the field names those apps, and saving asks first.

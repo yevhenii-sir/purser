@@ -1,6 +1,6 @@
 # Self-hosting
 
-The billing module runs on any SpacetimeDB **2.16.3+** server: maincloud or your own. This page covers your own server: running it, exposing it safely, admin access, upgrades, capacity and monitoring.
+The billing module runs on any SpacetimeDB **2.17.0+** server: maincloud or your own. This page covers your own server: running it, exposing it safely, admin access, upgrades, capacity and monitoring.
 
 !!! tip "Quickest path: Docker"
     [`deploy/docker`](../deploy/docker/README.md) does the whole setup for you:
