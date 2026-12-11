@@ -1,0 +1,20 @@
+Purser: Xsolla native Pay Station sample
+
+These files are adapted from the Xsolla SDK for Unity, https://github.com/xsolla/xsolla-sdk-unity (version 3.1.27),
+licensed under the Apache License, Version 2.0 (LICENSE-Xsolla-Apache-2.0.txt):
+
+- Plugins/Android/PurserXsollaPayStation.java   from Plugins/XsollaSDK/Android/XsollaStoreClientNativeAndroid.java
+- Plugins/iOS/PurserXsollaPayStation.mm         from Plugins/XsollaSDK/iOS/XsollaStoreClientNativeIOS.mm
+- Plugins/iOS/PurserXsollaStoreKit.h            from Plugins/XsollaSDK/iOS/StoreKitWrapper.h
+- Plugins/iOS/PurserXsollaSwift.swift           from Plugins/XsollaSDK/iOS/XsollaMobileSDKDummy.swift
+- Plugins/WebGL/PurserXsollaPayStation.jslib    from Plugins/XsollaSDK/Standalone/WebGL/Plugins/paystation.jslib
+- Editor/PurserXsollaXcode.cs                   from Editor/XsollaSDKXcodePostProcess.cs
+- Editor/PurserXsollaDependencies.xml           from Editor/XsollaSDKDependencies.xml
+- Editor/PurserXsollaFixManifest.gradle         from Editor/GradleScripts/fix-manifest.gradle
+- Editor/PurserXsollaGradle.cs                  from Editor/XsollaGradleInjector.cs (reduced to applying the script above)
+
+Changes: only showing Pay Station for a payment token created by the game's server is kept, and how it ended is
+reported to Purser's XsollaStoreAdapter; login, catalog, restore, consumption, Web Shop and the local framework set are
+left out, and the code is renamed to the com.yevhenii.purser.xsolla / PurserXsolla names.
+
+The rest of the sample is part of Purser (MIT License).

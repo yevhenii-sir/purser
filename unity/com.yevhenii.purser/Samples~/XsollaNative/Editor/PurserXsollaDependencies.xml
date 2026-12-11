@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Read by the External Dependency Manager for Unity (EDM4U): Xsolla's Android SDK for PurserXsollaPayStation.java.
+     The version is the one this sample was written against; a newer 3.x may be set here. -->
+<dependencies>
+  <androidPackages>
+    <androidPackage spec="com.xsolla.android:mobile:3.1.9">
+      <repositories>
+        <repository>https://raw.githubusercontent.com/xsolla/xsolla-sdk-android/main</repository>
+      </repositories>
+    </androidPackage>
+  </androidPackages>
+</dependencies>

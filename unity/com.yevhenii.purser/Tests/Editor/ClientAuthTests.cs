@@ -140,7 +140,7 @@ namespace Purser.Tests
             {
                 Next = new HttpResponse(400, "{\"status\":\"invalid\",\"message\":\"sandbox off\"}"),
             };
-            var xsolla = new XsollaStoreAdapter(config, new XsollaOptions { OpenUrl = _ => { } }, transport, new MemoryBillingStorage());
+            var xsolla = new XsollaStoreAdapter(config, new XsollaOptions { PayStation = new FakePayStation() }, transport, new MemoryBillingStorage());
             var api = new FakeApi();
             var tokens = new FakeTokenProvider();
             var service = new BillingService(config, new BillingDependencies

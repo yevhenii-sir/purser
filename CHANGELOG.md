@@ -5,6 +5,7 @@
 ### Added
 
 - **Reinstate** on the player page (`admin_reinstate_purchase`): undoes an admin's revoke, which the store never follows (an App Store non-consumable stays bought, so the player could not buy it again). The game receives `grant` with reason `reinstated`; revenue and integrations stay as they are, as the revoke left them; a subscription period that ended meanwhile is only marked expired. A store refund is undone by the store only. New table `admin_reinstate` (migrates in place). The revoke dialog says the store keeps the purchase and points to a store refund for taking the money back.
+- Unity: sample **Xsolla native Pay Station**: Pay Station with Xsolla's own Android and iOS SDKs and its WebGL widget, for the payment token the server created, reporting whether the player paid or closed it. `XsollaOptions.OpenUrl` becomes `XsollaOptions.PayStation` (breaking for code that set it), and `PurserBrowser` (Custom Tabs, `androidx.browser`) is removed: by default Pay Station opens in the system browser. No server change.
 
 ### Changed
 

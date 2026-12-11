@@ -49,7 +49,7 @@ namespace Purser.Tests
         private BillingService Start(XsollaOptions options = null)
         {
             options = options ?? new XsollaOptions();
-            options.OpenUrl = url => { };
+            options.PayStation = new FakePayStation();
             m_Xsolla = new XsollaStoreAdapter(m_Config, options, m_Server, new MemoryBillingStorage())
             {
                 Delay = (d, ct) =>

@@ -2,6 +2,26 @@
 
 ## [Unreleased]
 
+### Added
+
+- Sample **Xsolla native Pay Station** (`XsollaNativePayStation`): Pay Station for `XsollaStoreAdapter` with Xsolla's own
+  SDKs on Android (`com.xsolla.android:mobile` 3.1.9 through EDM4U: a WebView, Custom Tabs or a Trusted Web Activity) and
+  iOS (`XsollaMobileSDK` 3.15, a Swift package added to the Xcode project), and as Xsolla's widget over the page on WebGL.
+  It opens Pay Station with the payment token of `/checkout/xsolla` and reports whether the player paid (the order is
+  checked at once) or closed it (asked about once more, then no longer waited for). Adapted from the Xsolla SDK for
+  Unity (Apache License 2.0, see the sample's `NOTICE`); it needs neither Unity IAP nor Xsolla's Unity package.
+
+### Changed
+
+- **Breaking:** `XsollaOptions.OpenUrl` is replaced by `XsollaOptions.PayStation` (`IXsollaPayStation`: opens Pay
+  Station from an `XsollaPayStationRequest` with the page, the payment token and the order, and may report an
+  `XsollaPayStationResult`). The default opens the page in the system browser (`Application.OpenURL`).
+
+### Removed
+
+- `PurserBrowser` (Chrome Custom Tabs for Pay Station on Android) and the package's request for `androidx.browser`: the
+  sample above shows Pay Station with Xsolla's own SDK instead.
+
 ## [0.15.0] - 2026-11-28
 
 ### Fixed

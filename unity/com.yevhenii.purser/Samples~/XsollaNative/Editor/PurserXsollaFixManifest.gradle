@@ -1,0 +1,172 @@
+// Applied to the launcher module by PurserXsollaGradle.cs: removes, after the manifest merge, the payments library's
+// own Pay Station redirect filter (the Xsolla SDK's PaymentRedirectActivity is the single catcher of the payment link;
+// two would show a chooser) and its cache initializer. Unity's merge order does not guarantee the AAR's own
+// tools:node directives win.
+// Adapted from Editor/GradleScripts/fix-manifest.gradle of the Xsolla SDK for Unity
+// (https://github.com/xsolla/xsolla-sdk-unity, Apache License 2.0, see NOTICE): only the log prefix changed.
+// AGP 9 (Unity 6000.4+) removed android.applicationVariants. Older AGP versions still expose it
+// and that path has been battle-tested across Unity 2019 → 6000.3, so keep using it where present.
+// Only fall back to the task-name matcher when the legacy Variant API is gone.
+def hasLegacyVariantApi = android.metaClass.respondsTo(android, 'getApplicationVariants')
+
+if (hasLegacyVariantApi) {
+    afterEvaluate {
+        android.applicationVariants.all { variant ->
+            // AGP 7.x+ uses ManifestForPackage; AGP 3.x/4.x used plain Manifest.
+            def candidateTaskNames = [
+                "process${variant.name.capitalize()}ManifestForPackage",
+                "process${variant.name.capitalize()}Manifest"
+            ]
+
+            def manifestTask = candidateTaskNames.collect { tasks.findByName(it) }.find { it != null }
+
+            if (!manifestTask) {
+                println "[Purser Xsolla] WARNING: No manifest task found for variant '${variant.name}'."
+                println "[Purser Xsolla]   Tried: ${candidateTaskNames.join(', ')}"
+                println "[Purser Xsolla]   Manifest fixes will NOT be applied — check AGP version compatibility."
+                return
+            }
+
+            manifestTask.doLast { applyManifestFixes(manifestTask, variant.name) }
+        }
+    }
+} else {
+    // AGP 9+ path: androidComponents.onVariants is the official replacement for
+    // android.applicationVariants. Same enumeration semantics — covers all build types,
+    // all flavor combinations, exactly once each — so per-variant body matches the legacy path.
+    androidComponents.onVariants(androidComponents.selector().all()) { variant ->
+        afterEvaluate {
+            def candidateTaskNames = [
+                "process${variant.name.capitalize()}ManifestForPackage",
+                "process${variant.name.capitalize()}Manifest"
+            ]
+
+            def manifestTask = candidateTaskNames.collect { tasks.findByName(it) }.find { it != null }
+
+            if (!manifestTask) {
+                println "[Purser Xsolla] WARNING: No manifest task found for variant '${variant.name}'."
+                println "[Purser Xsolla]   Tried: ${candidateTaskNames.join(', ')}"
+                println "[Purser Xsolla]   Manifest fixes will NOT be applied — check AGP version compatibility."
+                return
+            }
+
+            manifestTask.doLast { applyManifestFixes(manifestTask, variant.name) }
+        }
+    }
+}
+
+def applyManifestFixes(manifestTask, label) {
+    try {
+        // AGP can emit several AndroidManifest.xml files from a single task (e.g. release builds
+        // produce both bundle- and apk-targeted merged manifests, plus metadata variants).
+        // Picking only the first via .find leaves the rest unmutated. Process all of them — the
+        // two removal helpers are idempotent, so manifests that don't contain the targets no-op.
+        def manifestFiles = manifestTask.outputs.files.asFileTree
+            .findAll { it.name == 'AndroidManifest.xml' && it.exists() }
+
+        if (manifestFiles.isEmpty()) {
+            println "[Purser Xsolla] WARNING: No AndroidManifest.xml found in ${manifestTask.name} outputs."
+            println "[Purser Xsolla]   Manifest fixes will NOT be applied."
+            return
+        }
+
+        def fixedCount = 0
+        def skippedCount = 0
+
+        manifestFiles.each { manifestFile ->
+            def manifest = parseManifestXml(manifestFile.text)
+            def changed = false
+
+            changed |= removePayStationCacheInitializer(manifest)
+            changed |= removeRedirectActivityIntentFilters(manifest)
+
+            if (changed) {
+                // Preserve the original XML declaration — XmlNodePrinter does not emit one.
+                def declaration = manifestFile.text.readLines().find { it.startsWith('<?xml') }
+                    ?: '<?xml version="1.0" encoding="utf-8"?>'
+                def writer = new StringWriter()
+                new groovy.xml.XmlNodePrinter(new PrintWriter(writer)).print(manifest)
+                manifestFile.text = declaration + '\n' + writer.toString()
+                println "[Purser Xsolla] Manifest fixed for ${label} build at ${manifestFile.absolutePath}"
+                fixedCount++
+            } else {
+                skippedCount++
+            }
+        }
+
+        if (fixedCount == 0) {
+            println "[Purser Xsolla] Manifest for ${label} needs no fixes (${skippedCount} file(s) checked)."
+        } else if (skippedCount > 0) {
+            println "[Purser Xsolla] ${label}: fixed ${fixedCount} manifest file(s), ${skippedCount} already clean."
+        }
+    } catch (Exception e) {
+        throw new GradleException("[Purser Xsolla] Failed to fix manifest for ${label}: ${e.message}", e)
+    }
+}
+
+// Removes PayStationCacheInitializer from the startup InitializationProvider
+// to avoid unnecessary work at app launch.
+def removePayStationCacheInitializer(manifest) {
+    def removed = false
+
+    manifest.application.provider.each { provider ->
+        if (provider['@android:name'] == 'androidx.startup.InitializationProvider') {
+            def toRemove = provider.'meta-data'.findAll {
+                it['@android:name'] == 'com.xsolla.android.payments.caching.PayStationCacheInitializer'
+            }
+            toRemove.each { provider.remove(it) }
+            if (!toRemove.isEmpty()) removed = true
+        }
+    }
+
+    if (removed) {
+        println "[Purser Xsolla]   - Removed PayStationCacheInitializer"
+    }
+
+    return removed
+}
+
+// Strips intent filters from ActivityPayStationRedirect so that only
+// PaymentRedirectActivity handles the app://xpayment.* deep link.
+// The AAR's tools:node="removeAll" should do this during merge, but
+// Unity's merge order is not guaranteed.
+def removeRedirectActivityIntentFilters(manifest) {
+    def removed = false
+
+    manifest.application.activity.each { activity ->
+        if (activity['@android:name']?.endsWith('ActivityPayStationRedirect')) {
+            def toRemove = activity.'intent-filter'.collect { it }
+            toRemove.each { activity.remove(it) }
+            if (!toRemove.isEmpty()) removed = true
+        }
+    }
+
+    if (removed) {
+        println "[Purser Xsolla]   - Removed intent filters from ActivityPayStationRedirect"
+    }
+
+    return removed
+}
+
+// Groovy 2.x exposes XmlParser at groovy.util; Groovy 3+/4 (Gradle 8+) moved it to groovy.xml.
+def parseManifestXml(String text) {
+    def parserClass = null
+
+    try {
+        parserClass = Class.forName('groovy.xml.XmlParser')
+    } catch (ClassNotFoundException ignored) {}
+
+    if (parserClass == null) {
+        try {
+            parserClass = Class.forName('groovy.util.XmlParser')
+        } catch (ClassNotFoundException ignored) {}
+    }
+
+    if (parserClass == null) {
+        throw new GradleException("[Purser Xsolla] No XmlParser available on Groovy classpath")
+    }
+
+    return parserClass.getConstructor(boolean.class, boolean.class)
+        .newInstance(false, false)
+        .parseText(text)
+}

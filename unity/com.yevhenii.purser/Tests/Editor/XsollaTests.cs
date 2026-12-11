@@ -54,6 +54,27 @@ namespace Purser.Tests
         }
     }
 
+    /// <summary>Records what the adapter shows; <see cref="AnswerWith"/> closes Pay Station right away.</summary>
+    internal sealed class FakePayStation : IXsollaPayStation
+    {
+        private readonly List<string> m_Opened;
+        public readonly List<XsollaPayStationRequest> Requests = new List<XsollaPayStationRequest>();
+        /// <summary>An <see cref="XsollaPayStationResult"/> to answer with at once; null: never answers (a browser).</summary>
+        public string AnswerWith;
+        public Action<string> LastClosed;
+
+        public FakePayStation(List<string> opened = null) => m_Opened = opened;
+
+        public void Open(XsollaPayStationRequest request, Action<string> closed)
+        {
+            Requests.Add(request);
+            m_Opened?.Add(request.Url);
+            LastClosed = closed;
+            if (AnswerWith != null)
+                closed(AnswerWith);
+        }
+    }
+
     public sealed class XsollaStoreAdapterTests
     {
         private const string User = "player-1";
@@ -62,6 +83,7 @@ namespace Purser.Tests
         private MemoryBillingStorage m_Storage;
         private FakeApi m_Api;
         private List<string> m_Opened;
+        private FakePayStation m_PayStation;
         private DateTime m_Now;
         private BillingService m_Service;
         private XsollaStoreAdapter m_Adapter;
@@ -94,7 +116,8 @@ namespace Purser.Tests
         private BillingService CreateService(XsollaOptions options = null)
         {
             options = options ?? new XsollaOptions();
-            options.OpenUrl = url => m_Opened.Add(url);
+            m_PayStation = new FakePayStation(m_Opened);
+            options.PayStation = m_PayStation;
             m_Adapter = new XsollaStoreAdapter(m_Config, options, m_Server, m_Storage)
             {
                 Delay = (d, ct) =>
@@ -229,7 +252,7 @@ namespace Purser.Tests
         public void Dispose_CancelsARunningCheckout()
         {
             var transport = new HangingTransport();
-            var adapter = new XsollaStoreAdapter(m_Config, new XsollaOptions { OpenUrl = m_Opened.Add }, transport, m_Storage);
+            var adapter = new XsollaStoreAdapter(m_Config, new XsollaOptions { PayStation = new FakePayStation(m_Opened) }, transport, m_Storage);
             adapter.PrepareCheckout(new CheckoutContext { UserId = User });
             adapter.Purchase("gems_100");
             Assert.IsFalse(transport.Tokens.Single().IsCancellationRequested);
@@ -267,6 +290,61 @@ namespace Purser.Tests
             Assert.AreEqual("xsolla", m_Service.Store);
             Assert.IsTrue(Sync.Run(m_Service.RestoreAsync()) != null);
             Assert.IsEmpty(m_Api.RestoreRequests, "nothing to restore from Xsolla; entitlements come from the server");
+        }
+
+        [Test]
+        public void PayStation_GetsTheTokenOrderAndReturnUrl()
+        {
+            m_Server.Statuses.Add(XsollaServer.Status("success"));
+            CreateService(new XsollaOptions { ReturnUrl = "mygame://purchase" });
+
+            Sync.Run(m_Service.PurchaseAsync("gems_100"));
+
+            var request = m_PayStation.Requests.Single();
+            Assert.AreEqual("tok-1", request.Token);
+            Assert.AreEqual("7001", request.OrderId);
+            Assert.AreEqual("https://secure.xsolla.com/paystation4/?token=tok-1", request.Url);
+            Assert.AreEqual("mygame://purchase", request.ReturnUrl);
+            Assert.IsFalse(request.Sandbox);
+        }
+
+        [Test]
+        public void PayStationClosedUnpaid_AsksOnceMoreAndStopsWaiting()
+        {
+            CreateService();
+            m_PayStation.AnswerWith = XsollaPayStationResult.Cancelled;
+
+            var result = Sync.Run(m_Service.PurchaseAsync("gems_100"));
+
+            Assert.AreNotEqual(PurchaseStatus.Success, result.Status);
+            Assert.AreEqual(1, m_Server.StatusCalls, "one check after the player closed Pay Station, then no polling");
+        }
+
+        [Test]
+        public void PayStationClosedAfterPaying_IsGranted()
+        {
+            m_Server.Statuses.Add(XsollaServer.Status("success"));
+            CreateService();
+            m_PayStation.AnswerWith = XsollaPayStationResult.Cancelled;
+
+            var result = Sync.Run(m_Service.PurchaseAsync("gems_100"));
+
+            Assert.AreEqual(PurchaseStatus.Success, result.Status, "the player paid before closing Pay Station");
+        }
+
+        [Test]
+        public void PayStationPaid_KeepsPollingUntilTheServerGrants()
+        {
+            m_Server.Statuses.Add(XsollaServer.Status("pending_or_canceled"));
+            m_Server.Statuses.Add(XsollaServer.Status("pending_or_canceled"));
+            m_Server.Statuses.Add(XsollaServer.Status("success"));
+            CreateService();
+            m_PayStation.AnswerWith = XsollaPayStationResult.Paid;
+
+            var result = Sync.Run(m_Service.PurchaseAsync("gems_100"));
+
+            Assert.AreEqual(PurchaseStatus.Success, result.Status, "a payment waits for Xsolla's webhook to reach the server");
+            Assert.AreEqual(3, m_Server.StatusCalls);
         }
     }
 }

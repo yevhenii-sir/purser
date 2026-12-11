@@ -247,8 +247,9 @@ var store = new CompositeStoreAdapter(Billing.CreateDefaultStore(config),
 var billing = Billing.Create(config, new BillingDependencies { Store = store, ... });
 ```
 
-Prices come from Google Play; purchases of players the router sends to Xsolla open Pay Station (Chrome Custom Tabs on
-Android) and come back through the app link. The `xsolla` build in `BillingConfig.builds` is a build of the same app on
+Prices come from Google Play; purchases of players the router sends to Xsolla open Pay Station (in the browser, or with
+Xsolla's SDKs through the **Xsolla native Pay Station** sample: `PayStation = XsollaNativePayStation.Create(...)`) and
+come back through the app link. The `xsolla` build in `BillingConfig.builds` is a build of the same app on
 the server (platform Android, store Xsolla), so the customer info covers both. Items bought earlier through a
 client-side Xsolla integration move once with `ClaimXsollaPurchasesAsync(xsollaLoginToken)`.
 
@@ -439,9 +440,9 @@ Unity IAP 5 covers Google Play and the App Store. Other stores plug in through `
   invoice link of the game's bot (`/checkout/telegram`); the adapter opens it and asks `/checkout/telegram/status` until
   the bot's webhook reached the server; an invoice closed without paying ends the checks. Subscriptions renew every 30
   days.
-- **Xsolla** (WebGL, desktop): `XsollaStoreAdapter`. Add an `xsolla` build with the app id of the Xsolla build; the
-  product id is the Xsolla item SKU. A purchase asks the server for a payment token (`/checkout/xsolla`), opens
-  Pay Station with `Application.OpenURL` and polls `/checkout/xsolla/status` until Xsolla's webhook reached the
+- **Xsolla** (WebGL, desktop, and mobile next to the app store): `XsollaStoreAdapter`. Add an `xsolla` build with the app id of the Xsolla build; the
+  product id is the Xsolla item SKU. A purchase asks the server for a payment token (`/checkout/xsolla`), shows
+  Pay Station (`XsollaOptions.PayStation`, default: the page in the system browser) and polls `/checkout/xsolla/status` until Xsolla's webhook reached the
   server; then `PurchaseSucceeded` fires as for any store (with `GrantOnClient` for builds without a backend).
   A payment not finished within `XsollaOptions.PaymentTimeout` (10 minutes) is reported as `PendingPayment`;
   the order is remembered and checked again at the next launch, or now with `ResumePendingOrders()`. Such a
@@ -458,8 +459,11 @@ Unity IAP 5 covers Google Play and the App Store. Other stores plug in through `
   var billing = new BillingService(config, new BillingDependencies { Store = xsolla });
   ```
 
-  On WebGL a tab opened after an `await` may be blocked as a popup: pass `XsollaOptions.OpenUrl` that opens the
-  page from a `.jslib` (same tab, or a window opened in the click handler). Prices are shown by Pay Station
+  The **Xsolla native Pay Station** sample (`XsollaNativePayStation`) shows Pay Station with Xsolla's own SDKs on
+  Android (a WebView, Custom Tabs or a Trusted Web Activity; needs EDM4U) and iOS (a Swift package added to the Xcode
+  project), and as Xsolla's widget over the page on WebGL, where a tab opened after an `await` could be blocked as a
+  popup. It reports whether the player paid (the order is checked at once) or closed Pay Station (asked about once
+  more, then no longer waited for). Prices are shown by Pay Station
   (`StoreProduct.LocalizedPrice` is empty), and subscriptions are not sold through the adapter. The checkout
   carries the attribution ids (`IAttributionProvider`). Server side and use without Unity:
   [docs/store-setup.md#xsolla](https://github.com/yevhenii-sir/purser/blob/main/docs/store-setup.md#xsolla).

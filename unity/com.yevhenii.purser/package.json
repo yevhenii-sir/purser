@@ -57,6 +57,11 @@
       "path": "Samples~/TelegramMiniApp"
     },
     {
+      "displayName": "Xsolla native Pay Station",
+      "description": "Shows Xsolla Pay Station for XsollaStoreAdapter with Xsolla's Android and iOS SDKs and its WebGL widget, and reports whether the player paid or closed it.",
+      "path": "Samples~/XsollaNative"
+    },
+    {
       "displayName": "Steam",
       "description": "Bridge from SteamStoreAdapter to Steamworks.NET (MicroTxnAuthorizationResponse_t, SteamID, language).",
       "path": "Samples~/Steam"

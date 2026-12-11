@@ -506,7 +506,7 @@ var store = new CompositeStoreAdapter(Billing.CreateDefaultStore(config),
     new XsollaStoreAdapter(config, new XsollaOptions { ReturnUrl = "mygame://purchase" }));
 ```
 
-Pay Station opens in Chrome Custom Tabs on Android and in Safari on iOS. Chrome Custom Tabs need `androidx.browser`, requested from the External Dependency Manager. Without it, Pay Station opens in the default browser.
+By default Pay Station opens in the system browser. The **Xsolla native Pay Station** sample of the Unity package shows it with Xsolla's own SDKs instead (Android `com.xsolla.android:mobile`: a WebView, Custom Tabs or a Trusted Web Activity; iOS `XsollaMobileSDK`; Xsolla's widget on WebGL) for the token the server created, and tells the adapter when the player paid or closed it. The server side does not change.
 
 `return_url` may be an **app link** of the game (`mygame://...`, registered as the app's deep link). The server then adds a redirect policy that sends the player back right away. The package checks the order as soon as the link opens the game.
 

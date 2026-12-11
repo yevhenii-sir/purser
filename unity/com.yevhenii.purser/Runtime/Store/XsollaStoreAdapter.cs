@@ -36,10 +36,54 @@ namespace Purser
         /// <summary>Orders older than this are forgotten (never paid).</summary>
         public TimeSpan ForgetAfter = TimeSpan.FromDays(2);
 
-        /// <summary>Opens the Pay Station page (only https pages are opened). Default: <see cref="PurserBrowser.Open"/> (Chrome
-        /// Custom Tabs on Android, the browser on iOS and desktop, a new tab on WebGL). On WebGL a page opened after an await may be blocked as a popup: open it from a jslib
-        /// (same tab, or a window opened in the click handler) instead.</summary>
-        public Action<string> OpenUrl;
+        /// <summary>Shows Pay Station. Default: the Pay Station page in the system browser (<c>Application.OpenURL</c>),
+        /// which says nothing about how the payment ended: the order is polled until <see cref="PaymentTimeout"/>. The
+        /// "Xsolla native Pay Station" sample opens it with Xsolla's own SDKs on Android and iOS and as Xsolla's widget
+        /// on WebGL, and reports when the player paid or closed it.</summary>
+        public IXsollaPayStation PayStation;
+    }
+
+    /// <summary>How Pay Station ended, as <see cref="IXsollaPayStation"/> reports it.</summary>
+    public static class XsollaPayStationResult
+    {
+        /// <summary>The player paid: the order is checked at once (the server grants it once Xsolla's webhook arrived).</summary>
+        public const string Paid = "paid";
+        /// <summary>The player closed Pay Station without paying.</summary>
+        public const string Cancelled = "cancelled";
+        /// <summary>Pay Station could not be shown or the payment failed.</summary>
+        public const string Failed = "failed";
+    }
+
+    /// <summary>What <see cref="IXsollaPayStation.Open"/> shows.</summary>
+    public sealed class XsollaPayStationRequest
+    {
+        /// <summary>The Pay Station page (https), for a browser.</summary>
+        public string Url;
+        /// <summary>The payment token the server created; Xsolla's SDKs open Pay Station with it.</summary>
+        public string Token;
+        /// <summary>The order the token pays for.</summary>
+        public string OrderId;
+        /// <summary>The token is a sandbox one.</summary>
+        public bool Sandbox;
+        /// <summary><see cref="XsollaOptions.ReturnUrl"/>: where Pay Station sends the player after paying.</summary>
+        public string ReturnUrl;
+    }
+
+    /// <summary>
+    /// Shows Pay Station for <see cref="XsollaStoreAdapter"/> (<see cref="XsollaOptions.PayStation"/>). The order is
+    /// granted by the server either way; the result only tells the adapter when to stop waiting.
+    /// </summary>
+    public interface IXsollaPayStation
+    {
+        /// <summary>Shows Pay Station. <paramref name="closed"/> gets an <see cref="XsollaPayStationResult"/> on the Unity
+        /// main thread when it is known how Pay Station ended; it is never called when that cannot be known (a browser).</summary>
+        void Open(XsollaPayStationRequest request, Action<string> closed);
+    }
+
+    /// <summary>The default <see cref="IXsollaPayStation"/>: the Pay Station page in the system browser.</summary>
+    internal sealed class BrowserPayStation : IXsollaPayStation
+    {
+        public void Open(XsollaPayStationRequest request, Action<string> closed) => Application.OpenURL(request.Url);
     }
 
     /// <summary>Answer of <c>POST /checkout/xsolla</c>.</summary>
@@ -82,9 +126,10 @@ namespace Purser
     /// <summary>
     /// <see cref="IStoreAdapter"/> for Xsolla Pay Station (web, desktop, and mobile games next to the app store through
     /// <see cref="CompositeStoreAdapter"/>). Purchase: the billing server creates a payment
-    /// token (<c>/checkout/xsolla</c>), the adapter opens Pay Station, and the order is polled
-    /// (<c>/checkout/xsolla/status</c>) until Xsolla's webhook reached the server and the reward was granted.
-    /// Unpaid orders are remembered and checked again at the next launch. Xsolla has no client SDK dependency here.
+    /// token (<c>/checkout/xsolla</c>), the adapter shows Pay Station (<see cref="XsollaOptions.PayStation"/>), and the
+    /// order is polled (<c>/checkout/xsolla/status</c>) until Xsolla's webhook reached the server and the reward was
+    /// granted. Unpaid orders are remembered and checked again at the next launch. The package itself does not depend
+    /// on Xsolla's SDKs: the "Xsolla native Pay Station" sample brings them.
     /// <code>new BillingDependencies { Store = new XsollaStoreAdapter(config, new XsollaOptions { ReturnUrl = "https://example.com/game" }) }</code>
     /// The app id is the <c>xsolla</c> build of <see cref="BillingConfig.builds"/>; the product's store id is the Xsolla
     /// item SKU. Subscriptions are not sold through this adapter.
@@ -226,20 +271,48 @@ namespace Purser
             if (!IsSafePage(sku, checkout.Url))
                 return;
             var order = Remember(checkout.OrderId, sku, userId);
-            (m_Options.OpenUrl ?? PurserBrowser.Open)(checkout.Url);
+            var orderId = checkout.OrderId;
+            var payStation = new XsollaPayStationRequest
+            {
+                Url = checkout.Url,
+                Token = checkout.Token,
+                OrderId = orderId,
+                Sandbox = checkout.Sandbox,
+                ReturnUrl = NullIfEmpty(m_Options.ReturnUrl),
+            };
+            (m_Options.PayStation ?? new BrowserPayStation()).Open(payStation, result => OnPayStationClosed(orderId, result));
             RaisePending(ToOrder(order, checkout));
         }
 
-        /// <summary>Polls <c>/checkout/xsolla/status</c> until the order is granted, refunded or the payment timeout
-        /// passes. The attribution went with the checkout.</summary>
+        /// <summary>Orders whose Pay Station was closed unpaid; true once the server was asked about it after that.</summary>
+        private readonly Dictionary<string, bool> m_Closed = new Dictionary<string, bool>();
+
+        /// <summary>Pay Station ended: a payment is checked at once; an order closed unpaid is asked about once more (the
+        /// player may have paid before closing it) and then no longer waited for.</summary>
+        internal void OnPayStationClosed(string orderId, string result)
+        {
+            if (result == XsollaPayStationResult.Cancelled || result == XsollaPayStationResult.Failed)
+                m_Closed[orderId] = false;
+            CheckNow();
+        }
+
+        /// <summary>Polls <c>/checkout/xsolla/status</c> until the order is granted, refunded, Pay Station was closed
+        /// unpaid or the payment timeout passes. The attribution went with the checkout.</summary>
         public Task<ApiResult<VerifyResponse>> CheckOrderAsync(StoreOrder order, VerifyRequest request, CancellationToken ct)
         {
             var user = BuyerOf(order);
             if (user == null)
                 return Task.FromResult(Answer(VerifyStatus.PendingOrCanceled, "the order belongs to another user"));
             var status = new StatusRequest { AppId = m_AppId, UserId = user, OrderId = order.TransactionId };
-            return CheckAsync(order, token => m_Http.PostAsync<VerifyResponse>("/checkout/xsolla/status", status, user, token),
-                m_Options.PollInterval, m_Options.PaymentTimeout, null, ct);
+            var orderId = order.TransactionId;
+            return CheckAsync(order, token =>
+                {
+                    if (m_Closed.ContainsKey(orderId))
+                        m_Closed[orderId] = true;
+                    return m_Http.PostAsync<VerifyResponse>("/checkout/xsolla/status", status, user, token);
+                },
+                m_Options.PollInterval, m_Options.PaymentTimeout,
+                () => m_Closed.TryGetValue(orderId, out var asked) && asked, ct);
         }
 
         /// <inheritdoc/>
