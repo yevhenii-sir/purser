@@ -14,7 +14,7 @@ apps.csv (or a .json list of objects with the same keys), one build per line:
     my-game,ios,,com.example.mygame,my-studio,none
   Required: store_app_id (the build's id in its store: package name, bundle id; any unique id for
   stores without one), platform; a new build also needs delivery (none, spacetimedb, webhook). An
-  empty store is the platform's default (web builds name stripe, xsolla or telegram); an empty
+  empty store is the platform's default (web builds name stripe, xsolla, telegram or yandex_pay); an empty
   game_key is the store_app_id. The server keys the build `{store}:{store_app_id}`
   (google:com.example.mygame), the app_id of products.csv. Optional columns: spacetime_url,
   spacetime_db, grant_reducer, revoke_reducer, webhook_url, allow_sandbox, enabled, client_consumes,

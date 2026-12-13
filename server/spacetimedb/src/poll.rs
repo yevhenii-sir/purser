@@ -97,6 +97,7 @@ fn drop_row(tx: &TxContext, id: &str) {
 pub struct Due {
     subscriptions: Vec<String>,
     steam: crate::steam::Due,
+    yandex_pay: Vec<String>,
 }
 
 pub fn due(tx: &TxContext) -> Due {
@@ -104,6 +105,7 @@ pub fn due(tx: &TxContext) -> Due {
     Due {
         subscriptions: tx.db.store_poll().next_poll_at_micros().filter(1i64..=now).take(BATCH).map(|r| r.purchase_id).collect(),
         steam: crate::steam::due(tx),
+        yandex_pay: crate::yandex_pay::due(tx),
     }
 }
 
@@ -117,6 +119,7 @@ pub fn run_due(ctx: &mut impl Ctx, due: Due, budget: Budget) {
         check(ctx, &id, budget);
     }
     crate::steam::run_due(ctx, due.steam, budget);
+    crate::yandex_pay::run_due(ctx, due.yandex_pay, budget);
 }
 
 fn check(ctx: &mut impl Ctx, id: &str, budget: Budget) {

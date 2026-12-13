@@ -13,11 +13,12 @@
 //! | POST   | `/paywall`         | game client: what to show at a placement |
 //! | POST   | `/paywall/event`   | game client: paywall shown (A/B test views) |
 //! | POST   | `/attributes`      | game client: custom player attributes (shown on the admin page) |
-//! | POST   | `/notify/<store>`  | store notifications: `google` (RTDN Pub/Sub push, `Authorization: Bearer` OIDC token of the subscription), `apple` (ASSN V2), `amazon` (RTN over SNS, `?app=`), `huawei` (`?app=&secret=`), `samsung` (`?app=`), `xsolla`, `stripe` and `telegram` (webhooks, `?app=`) |
+//! | POST   | `/notify/<store>`  | store notifications: `google` (RTDN Pub/Sub push, `Authorization: Bearer` OIDC token of the subscription), `apple` (ASSN V2), `amazon` (RTN over SNS, `?app=`), `huawei` (`?app=&secret=`), `samsung` (`?app=`), `xsolla`, `stripe` and `telegram` (webhooks, `?app=`), `yandex_pay` (`/notify/yandex_pay/v1/webhook`, signed JWT) |
 //! | POST   | `/checkout/xsolla`, `/checkout/xsolla/status` | game client / website: Xsolla payment token, order status (`xsolla.rs`) |
 //! | POST   | `/checkout/stripe` | web client: creates a Stripe Checkout Session (`stripe.rs`) |
 //! | POST   | `/verify/stripe`   | web client after the Checkout redirect: confirms the session |
 //! | POST   | `/checkout/telegram`, `/checkout/telegram/status` | Telegram Mini App: an invoice link of the bot, order status (`telegram.rs`) |
+//! | POST   | `/checkout/yandex_pay`, `/checkout/yandex_pay/status` | game client / website: a Yandex Pay order and its payment page, order status (`yandex_pay.rs`) |
 //! | POST   | `/manage/stripe`   | web client: a Customer Portal session of the player's subscription (builds with player tokens) |
 //!
 //! SpacetimeDB routes have no path parameters: `routes()` registers one route per store of the
@@ -443,7 +444,10 @@ fn verify_with(
 
 /// Last path segment: the store of `/verify/<store>` and `/notify/<store>`.
 fn route_store(req: &Request) -> String {
-    req.uri().path().trim_end_matches('/').rsplit('/').next().unwrap_or("").to_string()
+    // Yandex Pay calls its Callback URL with `/v1/webhook` appended.
+    let path = req.uri().path().trim_end_matches('/');
+    let path = path.strip_suffix(purser_core::yandex_pay::WEBHOOK_SUFFIX).unwrap_or(path);
+    path.rsplit('/').next().unwrap_or("").to_string()
 }
 
 /// `/verify/<store>` for every client-receipt store of the registry.
@@ -1632,6 +1636,10 @@ fn dispatch_notification(ctx: &mut impl Ctx, req: Request) -> Outcome {
             let (http, body) = crate::telegram::notification(ctx, req);
             Outcome::new(http, body)
         }
+        store::YANDEX_PAY => {
+            let (http, body) = crate::yandex_pay::notification(ctx, req);
+            Outcome::new(http, body)
+        }
         // A new store with notifications adds one arm here.
         other => Outcome::status(404, "error", format!("no notification route for store '{other}'")),
     }
@@ -1812,7 +1820,10 @@ fn routes() -> Router {
         .post("/verify/stripe", crate::stripe::verify_stripe)
         .post("/manage/stripe", crate::stripe::manage_stripe)
         .post("/checkout/telegram", crate::telegram::telegram_checkout)
-        .post("/checkout/telegram/status", crate::telegram::telegram_checkout_status);
+        .post("/checkout/telegram/status", crate::telegram::telegram_checkout_status)
+        .post("/checkout/yandex_pay", crate::yandex_pay::yandex_pay_checkout)
+        .post("/checkout/yandex_pay/status", crate::yandex_pay::yandex_pay_checkout_status)
+        .post(format!("/notify/yandex_pay{}", purser_core::yandex_pay::WEBHOOK_SUFFIX), notify_store);
     router
 }
 

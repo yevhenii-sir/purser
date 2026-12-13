@@ -548,7 +548,7 @@ fn every_route_is_in_the_openapi_description() {
     assert!(openapi.contains(&format!("\n  version: {}\n", env!("CARGO_PKG_VERSION"))), "docs/openapi.yaml: info.version is not the crate version");
     let mut routes: Vec<String> = [
         "/healthz", "/restore", "/entitlements", "/paywall", "/paywall/event", "/attributes", "/offers/apple/sign",
-        "/checkout/xsolla", "/checkout/xsolla/status", "/checkout/steam", "/checkout/stripe", "/verify/stripe",
+        "/checkout/xsolla", "/checkout/xsolla/status", "/checkout/yandex_pay", "/checkout/yandex_pay/status", "/checkout/steam", "/checkout/stripe", "/verify/stripe",
         "/server/entitlements", "/server/grant", "/server/revoke",
     ]
     .iter()

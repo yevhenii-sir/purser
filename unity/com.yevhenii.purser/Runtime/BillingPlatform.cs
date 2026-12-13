@@ -71,10 +71,13 @@ namespace Purser
         /// <summary>Meta Horizon Store (Meta Quest).</summary>
         public const string Meta = "meta";
 
-        /// <summary>Stores the server knows, in the order the inspector lists them.</summary>
-        public static readonly IReadOnlyList<string> All = new[] { Google, Apple, Amazon, Steam, Stripe, Xsolla, Huawei, Telegram, Samsung, Meta };
+        /// <summary>Yandex Pay (payment page in roubles; a build of its own on the server).</summary>
+        public const string YandexPay = "yandex_pay";
 
-        /// <summary>The store a platform implies; null for <see cref="BillingPlatform.Web"/> (Stripe, Xsolla or Telegram:
+        /// <summary>Stores the server knows, in the order the inspector lists them.</summary>
+        public static readonly IReadOnlyList<string> All = new[] { Google, Apple, Amazon, Steam, Stripe, Xsolla, Huawei, Telegram, Samsung, Meta, YandexPay };
+
+        /// <summary>The store a platform implies; null for <see cref="BillingPlatform.Web"/> (Stripe, Xsolla, Telegram or Yandex Pay:
         /// the adapter names it) and <see cref="BillingPlatform.Unsupported"/>.</summary>
         public static string Of(BillingPlatform platform)
         {

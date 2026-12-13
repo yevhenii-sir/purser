@@ -36,7 +36,8 @@ fn error(e: impl std::fmt::Display) -> String {
 }
 
 /// Refunds a Google Play order in the store (`orders.refund`, access revoked) and revokes the purchase
-/// as a store refund. `note`: why, kept in the purchase's history. App Store purchases are refunded
+/// as a store refund; a Yandex Pay order is refunded (what is left of it) and revoked when Yandex Pay
+/// reports the refund done (at once, or with its webhook). `note`: why, kept in the purchase's history. App Store purchases are refunded
 /// by Apple only, on the player's request (reportaproblem.apple.com). Returns `{"ok", "status"}`.
 #[spacetimedb::procedure]
 pub fn admin_refund_purchase(ctx: &mut ProcedureContext, purchase_id: String, note: String) -> String {
@@ -45,14 +46,23 @@ pub fn admin_refund_purchase(ctx: &mut ProcedureContext, purchase_id: String, no
         Ok(v) => v,
         Err(e) => return error(e),
     };
-    if p.store != store::GOOGLE {
+    if p.store != store::GOOGLE && p.store != store::YANDEX_PAY {
         return error(match p.store.as_str() {
             store::APPLE => "[ERR_NOT_SUPPORTED] the App Store refunds only on the player's request (reportaproblem.apple.com)",
-            _ => "[ERR_NOT_SUPPORTED] refunds from the admin page are for Google Play purchases; refund it in the store's console",
+            _ => "[ERR_NOT_SUPPORTED] refunds from the admin page are for Google Play and Yandex Pay purchases; refund it in the store's console",
         });
     }
     if !status::is_owned(&p.status) {
         return error(format!("[ERR_NOT_REVOCABLE] the purchase is {}: nothing to refund", p.status));
+    }
+    if p.store == store::YANDEX_PAY {
+        let budget = Budget::new(ctx, crate::ctx::REQUEST_BUDGET_SECS);
+        let _calls = budget.bound_calls();
+        if let Err(e) = crate::yandex_pay::refund(ctx, &app, &p) {
+            return error(e);
+        }
+        let status = ctx.tx(|tx| tx.db.purchase().id().find(&purchase_id).map(|p| p.status));
+        return json!({ "ok": true, "status": status }).to_string();
     }
     let url = match google::order_refund_url(&app.store_app_id, &p.transaction_id) {
         Ok(u) => u,

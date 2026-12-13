@@ -46,6 +46,7 @@ pub mod time;
 pub mod wallet;
 pub mod x509;
 pub mod xsolla;
+pub mod yandex_pay;
 
 /// Retry delays for pending ledger work (deliver reward, consume, revoke).
 /// Google refunds purchases that are not acknowledged within 3 days, so we never give up.

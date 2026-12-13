@@ -91,6 +91,8 @@ struct Snapshot {
     product_count: usize,
     /// Products without a catalog price, for stores that do not report prices.
     unpriced: Vec<String>,
+    /// Products the build's store cannot sell at their catalog price (Yandex Pay: not RUB).
+    unsellable: Vec<String>,
     /// name > (scope, value)
     secrets: Vec<(&'static str, Option<(String, String)>)>,
     hosts: Vec<String>,
@@ -134,6 +136,15 @@ fn snapshot(ctx: &mut impl Ctx, app_id: &str) -> Result<Snapshot, String> {
         } else {
             products.iter().filter(|p| p.price_micros <= 0).map(|p| p.product_id.clone()).collect()
         };
+        let unsellable = if store.id == store::YANDEX_PAY {
+            products
+                .iter()
+                .filter(|p| p.kind == purser_core::model::kind::SUBSCRIPTION || purser_core::yandex_pay::rubles_of(p.price_micros, &p.currency).is_err())
+                .map(|p| p.product_id.clone())
+                .collect()
+        } else {
+            Vec::new()
+        };
         let mut names: Vec<&'static str> = ALL_SECRETS.to_vec();
         names.extend(registry::STORES.iter().flat_map(|s| s.secrets.iter().map(|x| x.name)));
         // The key of every integration kind, so the check sees the keys of GA4, Adjust, Tenjin, ...
@@ -156,6 +167,7 @@ fn snapshot(ctx: &mut impl Ctx, app_id: &str) -> Result<Snapshot, String> {
             siblings,
             product_count: products.len(),
             unpriced,
+            unsellable,
             secrets,
             hosts: config::allowed_spacetime_hosts(tx),
             public_base_url: settings::get(tx, key::PUBLIC_BASE_URL).unwrap_or_default(),
@@ -269,6 +281,7 @@ pub fn check_app(ctx: &mut impl Ctx, app_id: &str, opts: &Options) -> Result<Val
         store::HUAWEI => check_huawei(ctx, &s, opts, &mut r),
         store::SAMSUNG => check_samsung(ctx, &s, opts, &mut r),
         store::TELEGRAM => check_telegram(ctx, &s, opts, &mut r),
+        store::YANDEX_PAY => check_yandex_pay(ctx, &s, opts, &mut r),
         store::META => check_meta(ctx, &s, opts, &mut r),
         store::XSOLLA => crate::xsolla::check(
             ctx,
@@ -650,6 +663,41 @@ fn check_telegram(ctx: &mut impl Ctx, s: &Snapshot, opts: &Options, r: &mut Repo
         }
         Err(e) => r.add("telegram_bot", "Telegram bot", v(Level::Fail, e, "Copy the token from @BotFather")),
     }
+}
+
+/// Yandex Pay: the merchant id and VAT formats, prices the payment page takes (roubles, whole
+/// kopecks, no subscriptions) and (online) the API key.
+fn check_yandex_pay(ctx: &mut impl Ctx, s: &Snapshot, opts: &Options, r: &mut Report) {
+    use purser_core::yandex_pay as ya;
+    if s.value(ya::MERCHANT_ID).is_some_and(|m| !ya::valid_merchant_id(m.trim())) {
+        r.add("yandex_pay_merchant", "Merchant ID", v(Level::Fail, "not a Yandex Pay merchant id (a UUID)", "Copy the Merchant ID from the Yandex Pay console → Settings"));
+    }
+    if let Some(Err(e)) = s.value(ya::TAX).filter(|t| !t.trim().is_empty()).map(ya::parse_tax) {
+        r.add("yandex_pay_tax", "VAT rate", v(Level::Fail, e, "Set 1-6 as in the Merchant API, or remove the key"));
+    }
+    if !s.unsellable.is_empty() {
+        r.add(
+            "yandex_pay_prices",
+            "Prices",
+            v(
+                Level::Warn,
+                format!("cannot be sold through Yandex Pay: {}", s.unsellable.iter().take(5).cloned().collect::<Vec<_>>().join(", ")),
+                "Give one-time products a price in RUB (whole kopecks); subscriptions are not supported",
+            ),
+        );
+    }
+    if s.value(ya::MERCHANT_ID).is_none() || s.value(ya::API_KEY).is_none() {
+        return;
+    }
+    if !opts.online {
+        r.add("yandex_pay_api", "Yandex Pay API", v(Level::Skip, "offline check", ""));
+        return;
+    }
+    let verdict = match crate::yandex_pay::check_credentials(ctx, &s.app, false) {
+        Ok(()) => v(Level::Ok, "the API key works", ""),
+        Err(e) => v(Level::Fail, e, "Create an API key in the Yandex Pay console → Settings and paste it on the Keys tab"),
+    };
+    r.add("yandex_pay_api", "Yandex Pay API", verdict);
 }
 
 /// Huawei: the site name, and an app-level token for the App ID and secret.

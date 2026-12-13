@@ -79,6 +79,7 @@ impl Fake {
             || call.contains("control.kochava.com")
             || call.contains("braze.")
             || call.contains("api.onesignal.com")
+            || call.contains("pay.yandex.ru/api/merchant")
             || req.headers().contains_key("x-amz-date")
         {
             // Analytics events with the Authorization header and the JSON body.
@@ -307,6 +308,11 @@ impl World {
         n
     }
 
+    /// The test clock in Unix seconds.
+    fn now_secs(&self) -> i64 {
+        crate::ctx::Ctx::now_micros(&self.ctx()) / 1_000_000
+    }
+
     fn script(&self, needle: &str, status: u16, body: &str) {
         self.fake.borrow_mut().overrides.push((needle.into(), status, body.into()));
     }
@@ -398,6 +404,7 @@ mod meta_tests;
 mod samsung_tests;
 mod xsolla_tests;
 mod telegram_tests;
+mod yandex_pay_tests;
 mod stripe_tests;
 mod steam_tests;
 mod efficiency_tests;

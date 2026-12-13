@@ -22,6 +22,8 @@ pub mod store {
 
     /// Meta Horizon Store (Meta Quest).
     pub const META: &str = "meta";
+    /// Yandex Pay (payment page, roubles).
+    pub const YANDEX_PAY: &str = "yandex_pay";
     /// Granted by an admin (support compensation, promo). Never touches a store.
     pub const MANUAL: &str = "manual";
 }

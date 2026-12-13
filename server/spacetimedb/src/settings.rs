@@ -22,6 +22,9 @@ pub mod key {
     pub const FX_LAST_ATTEMPT: &str = "fx_last_attempt_micros";
     /// Last fetch of Google's OIDC keys (micros), to fetch at most once a minute (`google_oidc`).
     pub const GOOGLE_CERTS_ATTEMPT: &str = "google_certs_attempt_micros";
+    /// Last fetch of Yandex Pay's webhook keys (micros), production and sandbox (`yandex_pay`).
+    pub const YANDEX_PAY_KEYS_ATTEMPT: &str = "yandex_pay_keys_attempt_micros";
+    pub const YANDEX_PAY_SANDBOX_KEYS_ATTEMPT: &str = "yandex_pay_sandbox_keys_attempt_micros";
     /// Earliest day (days since epoch) FX rates were backfilled to.
     pub const FX_BACKFILL_FROM: &str = "fx_backfill_from_day";
     /// Day of the last active-subscriptions snapshot.

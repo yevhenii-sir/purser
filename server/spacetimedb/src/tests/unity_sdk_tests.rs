@@ -32,6 +32,8 @@ pub(super) fn parse_sdk_request(route: &str, body: &Value) -> Result<(), String>
         "/claim/xsolla" => p::<crate::xsolla::ClaimRequest>(body),
         "/checkout/telegram" => p::<crate::telegram::CheckoutRequest>(body),
         "/checkout/telegram/status" => p::<crate::telegram::StatusRequest>(body),
+        "/checkout/yandex_pay" => p::<crate::yandex_pay::CheckoutRequest>(body),
+        "/checkout/yandex_pay/status" => p::<crate::yandex_pay::StatusRequest>(body),
         other => Err(format!("no route {other} (or the contract test does not know it yet)")),
     }
 }

@@ -4,6 +4,11 @@
 
 ### Added
 
+- `YandexPayStoreAdapter` (`BillingStores.YandexPay`, a `yandex_pay` build): one-time purchases in roubles on Yandex
+  Pay's payment page. The server creates the order, the adapter opens the page (`YandexPayOptions.OpenPage`, default: the
+  system browser) and polls `/checkout/yandex_pay/status`; `YandexPayOptions.ReturnUrl` (required) brings the player
+  back, and a return through the game's own link checks the order at once. Unpaid orders are checked again at the next
+  launch. Subscriptions are not sold. Needs a server with the Yandex Pay store.
 - Sample **Xsolla native Pay Station** (`XsollaNativePayStation`): Pay Station for `XsollaStoreAdapter` with Xsolla's own
   SDKs on Android (`com.xsolla.android:mobile` 3.1.9 through EDM4U: a WebView, Custom Tabs or a Trusted Web Activity) and
   iOS (`XsollaMobileSDK` 3.15, a Swift package added to the Xcode project), and as Xsolla's widget over the page on WebGL.

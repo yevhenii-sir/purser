@@ -59,6 +59,7 @@ mod store_create;
 mod store_health;
 mod store_setup;
 mod telegram;
+mod yandex_pay;
 mod retention;
 mod stores;
 mod stripe;

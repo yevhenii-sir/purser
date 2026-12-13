@@ -331,6 +331,8 @@ pub static STORES: &[&StoreInfo] = &[
     &crate::samsung::STORE,
     &crate::meta::STORE,
 
+    &crate::yandex_pay::STORE,
+
     &MANUAL,
 ];
 
@@ -342,14 +344,14 @@ pub static PLATFORMS: &[PlatformInfo] = &[
         // Xsolla next to Google Play: an Android game that sells some players through Pay Station
         // (a build of its own with store `xsolla`; entitlements are shared by the app's builds),
         // and the Meta Horizon Store: a Quest build is an Android build of its own with store `meta`.
-        stores: &[store::GOOGLE, store::XSOLLA, store::SAMSUNG, store::META],
+        stores: &[store::GOOGLE, store::XSOLLA, store::SAMSUNG, store::META, store::YANDEX_PAY],
         default_store: Some(store::GOOGLE),
     },
     PlatformInfo {
         id: platform::IOS,
         name: "iOS",
         os: Some("ios"),
-        stores: &[store::APPLE, store::XSOLLA],
+        stores: &[store::APPLE, store::XSOLLA, store::YANDEX_PAY],
         default_store: Some(store::APPLE),
     },
     PlatformInfo {
@@ -361,7 +363,7 @@ pub static PLATFORMS: &[PlatformInfo] = &[
     },
     PlatformInfo { id: platform::STEAM, name: "Steam", os: None, stores: &[store::STEAM], default_store: Some(store::STEAM) },
     PlatformInfo { id: platform::HUAWEI, name: "Huawei", os: Some("android"), stores: &[store::HUAWEI], default_store: Some(store::HUAWEI) },
-    PlatformInfo { id: platform::WEB, name: "Web", os: None, stores: &[store::STRIPE, store::XSOLLA, store::TELEGRAM], default_store: None },
+    PlatformInfo { id: platform::WEB, name: "Web", os: None, stores: &[store::STRIPE, store::XSOLLA, store::TELEGRAM, store::YANDEX_PAY], default_store: None },
 ];
 
 pub fn platform(id: &str) -> Option<&'static PlatformInfo> {

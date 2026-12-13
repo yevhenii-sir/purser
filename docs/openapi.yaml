@@ -387,6 +387,48 @@ paths:
                 order_id: { type: string }
       responses: *verifyResponses
 
+  /checkout/yandex_pay:
+    post:
+      tags: [Checkout]
+      operationId: checkoutYandexPay
+      summary: Create a Yandex Pay order of one product and its payment page
+      description: >-
+        One-time products priced in `RUB` (whole kopecks); no subscriptions. The client opens `url`; the payment page
+        sends the player back to `return_url`. `sandbox`: Yandex Pay's sandbox (the build must allow sandbox purchases).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [app_id, product_id, user_id, return_url]
+              properties:
+                app_id: { type: string }
+                product_id: { type: string }
+                user_id: { $ref: "#/components/schemas/UserId" }
+                return_url: { type: string, description: "https, or a link of the game's own scheme (mygame://...)" }
+                sandbox: { type: boolean, default: false }
+                attribution: { type: object, additionalProperties: { type: string } }
+      responses: *checkoutResponses
+
+  /checkout/yandex_pay/status:
+    post:
+      tags: [Checkout]
+      operationId: checkoutYandexPayStatus
+      summary: Whether a Yandex Pay order has been paid (an open order is read from Yandex Pay at most every 15 seconds)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [app_id, user_id, order_id]
+              properties:
+                app_id: { type: string }
+                user_id: { $ref: "#/components/schemas/UserId" }
+                order_id: { type: string }
+      responses: *verifyResponses
+
   /claim/xsolla:
     post:
       tags: [Checkout]
@@ -796,6 +838,24 @@ paths:
         content:
           application/json:
             schema: { type: object, additionalProperties: true }
+      responses: *notifyResponses
+
+  /notify/yandex_pay:
+    post:
+      tags: [Store notifications]
+      operationId: notifyYandexPay
+      summary: Yandex Pay webhooks (the Callback URL; Yandex Pay calls it with /v1/webhook appended)
+      description: >-
+        Also served at `/notify/yandex_pay/v1/webhook`, where Yandex Pay sends them. The body is a JWT signed with
+        ES256 by a key of Yandex Pay's JWKS; its `merchantId` must be the build's `yandex_pay_merchant_id`. The order
+        it names is read back from Yandex Pay. Answers `{"status": "success"}` or `{"status": "fail", "reasonCode",
+        "reason"}`.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/octet-stream:
+            schema: { type: string, description: The signed JWT. }
       responses: *notifyResponses
 
   /notify/xsolla:

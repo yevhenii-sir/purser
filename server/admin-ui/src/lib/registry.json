@@ -9,7 +9,8 @@
         "google",
         "xsolla",
         "samsung",
-        "meta"
+        "meta",
+        "yandex_pay"
       ]
     },
     {
@@ -19,7 +20,8 @@
       "os": "ios",
       "stores": [
         "apple",
-        "xsolla"
+        "xsolla",
+        "yandex_pay"
       ]
     },
     {
@@ -57,7 +59,8 @@
       "stores": [
         "stripe",
         "xsolla",
-        "telegram"
+        "telegram",
+        "yandex_pay"
       ]
     }
   ],
@@ -530,6 +533,56 @@
       "store_app_id_placeholder": "com.example.mygame",
       "verification": "client_receipt",
       "verify_route": "/verify/meta"
+    },
+    {
+      "binding": "none",
+      "docs": "yandex-pay",
+      "finish": "none",
+      "id": "yandex_pay",
+      "implemented": true,
+      "name": "Yandex Pay",
+      "notifications": true,
+      "notify_label": "Callback URL (Yandex Pay console → Settings; Yandex Pay calls it with /v1/webhook appended)",
+      "notify_query": "",
+      "notify_route": "/notify/yandex_pay",
+      "notify_secret": null,
+      "platforms": [
+        "web",
+        "android",
+        "ios"
+      ],
+      "polls_subscriptions": false,
+      "product_create": [],
+      "product_import": false,
+      "refunds": "Webhooks (REFUNDED, PARTIALLY_REFUNDED) and refunds from the admin page",
+      "reports_price": true,
+      "secrets": [
+        {
+          "account_wide": true,
+          "file": false,
+          "label": "Merchant ID (Yandex Pay console → Settings; not secret, also the sandbox API key)",
+          "name": "yandex_pay_merchant_id",
+          "need": "required"
+        },
+        {
+          "account_wide": true,
+          "file": false,
+          "label": "API key (Yandex Pay console → Settings → API keys)",
+          "name": "yandex_pay_api_key",
+          "need": "required"
+        },
+        {
+          "account_wide": false,
+          "file": false,
+          "label": "VAT rate for receipts, 1-6 as in the Merchant API (optional, not secret; unset: no receipt data)",
+          "name": "yandex_pay_tax",
+          "need": "optional"
+        }
+      ],
+      "store_app_id_label": "App id (any unique id of the Yandex Pay build)",
+      "store_app_id_placeholder": "com.example.mygame",
+      "verification": "webhook",
+      "verify_route": null
     },
     {
       "binding": "none",

@@ -54,6 +54,9 @@
     <type fullname="Purser.XsollaStoreAdapter/ClaimRequest" preserve="all" />
     <type fullname="Purser.XsollaStoreAdapter/CheckoutRequest" preserve="all" />
     <type fullname="Purser.XsollaStoreAdapter/StatusRequest" preserve="all" />
+    <type fullname="Purser.YandexPayCheckoutResponse" preserve="all" />
+    <type fullname="Purser.YandexPayStoreAdapter/CheckoutRequest" preserve="all" />
+    <type fullname="Purser.YandexPayStoreAdapter/StatusRequest" preserve="all" />
     <type fullname="Purser.TelegramCheckoutResponse" preserve="all" />
     <type fullname="Purser.TelegramStoreAdapter/CheckoutRequest" preserve="all" />
     <type fullname="Purser.TelegramStoreAdapter/StatusRequest" preserve="all" />

@@ -330,6 +330,27 @@
       }
     },
     {
+      "route": "/checkout/yandex_pay",
+      "body": {
+        "app_id": "com.studio.game.web",
+        "product_id": "gems",
+        "user_id": "player-1",
+        "return_url": "mygame://purchase",
+        "sandbox": false,
+        "attribution": {
+          "appsflyer_id": "1700000000000-1234567890123456789"
+        }
+      }
+    },
+    {
+      "route": "/checkout/yandex_pay/status",
+      "body": {
+        "app_id": "com.studio.game.web",
+        "user_id": "player-1",
+        "order_id": "ya0123456789abcdef0123456789abcd"
+      }
+    },
+    {
       "route": "/redeem",
       "body": {
         "app_id": "com.studio.game",

@@ -28,12 +28,12 @@ LOOPBACK_HOSTS = {"localhost", "127.0.0.1", "::1"}
 # The stores of each platform, the default one first when the platform has one
 # (`purser_core::registry::PLATFORMS`; tests/test_stdb.py compares them with admin-ui/src/lib/registry.json).
 PLATFORM_STORES = {
-    "android": ("google", "xsolla", "samsung", "meta"),
-    "ios": ("apple", "xsolla"),
+    "android": ("google", "xsolla", "samsung", "meta", "yandex_pay"),
+    "ios": ("apple", "xsolla", "yandex_pay"),
     "amazon": ("amazon",),
     "steam": ("steam",),
     "huawei": ("huawei",),
-    "web": ("stripe", "xsolla", "telegram"),
+    "web": ("stripe", "xsolla", "telegram", "yandex_pay"),
 }
 # A build that names no store gets this one; a web build must name its store.
 DEFAULT_STORE = {"android": "google", "ios": "apple", "amazon": "amazon", "steam": "steam", "huawei": "huawei"}

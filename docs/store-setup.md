@@ -1,6 +1,6 @@
 # Store setup
 
-This page lists what to create in each store's console: Google Play Console, App Store Connect, the Amazon Developer Console, Samsung Seller Portal, Steamworks, Xsolla Publisher Account and the Stripe Dashboard. It also covers Huawei AppGallery, Meta Quest and Telegram Stars. Jump to the store you sell in.
+This page lists what to create in each store's console: Google Play Console, App Store Connect, the Amazon Developer Console, Samsung Seller Portal, Steamworks, Xsolla Publisher Account and the Stripe Dashboard. It also covers Huawei AppGallery, Meta Quest, Telegram Stars and Yandex Pay. Jump to the store you sell in.
 
 Each store an app sells in is one **build** of the app (same app key). For example, a game on Google Play and the Amazon Appstore has two Android builds.
 
@@ -406,6 +406,52 @@ Unpaid orders are forgotten after 7 days, and their links stop working. A subscr
 Refund Stars with the Bot API `refundStarPayment` (your bot's support flow). The `refunded_payment` update revokes the purchase.
 
 Revenue values a Star at $0.013, what Telegram pays developers, with no store fee on top. An exchange rate override for `XTR` (Revenue → Exchange rates) changes that.
+
+## Yandex Pay
+
+One-time purchases in roubles on Yandex Pay's payment page (cards; no Split). The merchant must be a Russian company or sole proprietor connected to Yandex Pay. Subscriptions (Yandex Pay's recurring payments, charged by the merchant) are not supported. In a mobile game Yandex Pay is a payment outside the app store: the same store rules apply as to Xsolla and Stripe.
+
+### The build and its products
+
+Add a build with store **Yandex Pay**: platform **Web**, or **Android** / **iOS** for a mobile game that sells through the payment page next to the app store (a build of its own, as with Xsolla).
+
+- **Prices** are the products' catalog prices in `RUB`, whole kopecks (`price_micros` = roubles × 1,000,000: 299 ₽ = `299000000`). Yandex Pay has no catalog of its own. The setup check lists products that cannot be sold.
+- **The cart** has one digital item: the product's title (the Products tab), else its store id.
+
+### Keys
+
+Yandex Pay console → **Settings**:
+
+1. `yandex_pay_merchant_id`: the **Merchant ID** (not secret). It is also the API key of the sandbox.
+2. `yandex_pay_api_key`: an **API key** of the Merchant API (production).
+3. `yandex_pay_tax` (optional): the VAT rate of the item for receipts Yandex Pay makes (54-FZ), 1-6 as in the Merchant API's `receipt.tax`. Without it no receipt data is sent: make receipts yourself.
+
+Both keys may sit on the developer account when one merchant sells several games.
+
+### Callback URL
+
+Paste the build's notification URL, `…/notify/yandex_pay`, into **Callback URL** (Settings). Yandex Pay appends `/v1/webhook`; the server answers there. One Callback URL serves every build of the merchant: a webhook names the order, and the order its build.
+
+Each webhook is a JWT signed with ES256. The server checks it with Yandex Pay's public keys (`https://pay.yandex.ru/api/jwks`, the sandbox's for sandbox orders), checks that `merchantId` is the build's, and then reads the order from Yandex Pay (`GET /api/merchant/v1/orders/{id}`): the order is what the ledger follows. Webhooks for orders this server did not create are acknowledged and ignored.
+
+### Purchase flow
+
+1. The client calls `POST /checkout/yandex_pay` `{app_id, product_id, user_id, return_url, sandbox?}` → `{url, order_id}` and opens `url`. `return_url` is where the payment page sends the player back: an https page, or a link of the game's own scheme (`mygame://purchase`).
+2. The player pays. Yandex Pay's webhook makes the server read the order; a paid order (`CAPTURED`, `CONFIRMED`) is recorded for the order's player as `yandex_pay:<order_id>` and delivered.
+3. The client asks `POST /checkout/yandex_pay/status` `{app_id, user_id, order_id}` (the shape of `/verify`) until it says `success`. While the order is open, this request reads it from Yandex Pay at most every 15 seconds, so a late webhook does not keep the player waiting. In Unity, this client is `YandexPayStoreAdapter`.
+
+A webhook that never arrives is made up by the worker: it reads every open order 2 and 10 minutes, 1, 6 and 24 hours after its checkout. Orders never paid are forgotten after 7 days.
+
+!!! note
+    Use one-stage payments (the default). A two-stage payment stays `AUTHORIZED` until you capture it, and the server waits for that.
+
+### Refunds
+
+Refund from the purchase page of the admin panel (**Refund**: what is left of the order, `POST /api/merchant/v2/orders/{id}/refund`) or in the Yandex Pay console. A full refund revokes the purchase; a partial one keeps it and takes its part off revenue.
+
+### Testing
+
+Turn on **Sandbox** in the Yandex Pay console and set its Callback URL too. With `sandbox: true` (`YandexPayOptions.Sandbox`) the server creates orders on `sandbox.pay.yandex.ru` with the merchant id as the key; the build must accept sandbox purchases. Sandbox purchases are recorded with environment `sandbox`.
 
 ## Xsolla
 

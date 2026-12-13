@@ -440,6 +440,13 @@ Unity IAP 5 covers Google Play and the App Store. Other stores plug in through `
   invoice link of the game's bot (`/checkout/telegram`); the adapter opens it and asks `/checkout/telegram/status` until
   the bot's webhook reached the server; an invoice closed without paying ends the checks. Subscriptions renew every 30
   days.
+- **Yandex Pay** (one-time purchases in roubles; WebGL, desktop, and mobile next to the app store):
+  `YandexPayStoreAdapter` with `YandexPayOptions.ReturnUrl` (an https page or the game's own link, e.g.
+  `mygame://purchase`: the order is checked as soon as the player comes back). Add a `yandex_pay` build with the app id
+  of the Yandex Pay build on the server, where products are priced in `RUB`. The server creates an order
+  (`/checkout/yandex_pay`), the adapter opens its payment page (`YandexPayOptions.OpenPage`, default: the system
+  browser) and asks `/checkout/yandex_pay/status` until the server granted it. Unpaid orders are remembered and checked
+  again at the next launch. Subscriptions are not sold.
 - **Xsolla** (WebGL, desktop, and mobile next to the app store): `XsollaStoreAdapter`. Add an `xsolla` build with the app id of the Xsolla build; the
   product id is the Xsolla item SKU. A purchase asks the server for a payment token (`/checkout/xsolla`), shows
   Pay Station (`XsollaOptions.PayStation`, default: the page in the system browser) and polls `/checkout/xsolla/status` until Xsolla's webhook reached the

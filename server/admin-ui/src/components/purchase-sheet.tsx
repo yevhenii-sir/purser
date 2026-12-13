@@ -39,7 +39,7 @@ export function PurchaseSheet({ id, onClose }: { id: string | null; onClose: (ch
   const p = data?.p
   const [action, setAction] = useState<"refund" | "extend" | null>(null)
   const owned = !!p && ["verified", "granted", "completed"].includes(p.status)
-  const canRefund = canRetry && owned && p?.store === "google"
+  const canRefund = canRetry && owned && (p?.store === "google" || p?.store === "yandex_pay")
   const canExtend = canRetry && owned && p?.kind === "subscription" && (p?.store === "google" || p?.store === "apple")
   const done = () => {
     setAction(null)
@@ -137,7 +137,6 @@ export function PurchaseSheet({ id, onClose }: { id: string | null; onClose: (ch
   )
 }
 
-/** Refunds a Google Play order in the store (`admin_refund_purchase`): the money goes back and access ends. */
 /** The price with its units, the tax the store reported and what was refunded. */
 /** A price change of the next renewals the store announced. */
 function priceChangeText(p: Purchase): string {
@@ -166,12 +165,15 @@ function PriceText({ purchase: p }: { purchase: Purchase }) {
   )
 }
 
+/** Refunds a Google Play or Yandex Pay order in the store (`admin_refund_purchase`): the money goes back and access ends. */
 function RefundDialog({ purchase, onClose, onDone }: { purchase: Purchase; onClose: () => void; onDone: () => void }) {
+  const store = purchase.store === "yandex_pay" ? "Yandex Pay" : "Google Play"
+  const left = purchase.price_micros - purchase.refunded_micros
   const [note, setNote] = useState("")
   const [busy, setBusy] = useState(false)
   const refund = async () => {
     setBusy(true)
-    const ok = await tryAct(() => proc("admin_refund_purchase", purchase.id, note), "Refunded in Google Play")
+    const ok = await tryAct(() => proc("admin_refund_purchase", purchase.id, note), `Refunded in ${store}`)
     setBusy(false)
     if (ok !== undefined) onDone()
   }
@@ -179,10 +181,11 @@ function RefundDialog({ purchase, onClose, onDone }: { purchase: Purchase; onClo
     <Dialog open onOpenChange={(open) => !open && onClose()}>
       <DialogContent>
         <DialogHeader>
-          <DialogTitle>Refund in Google Play</DialogTitle>
+          <DialogTitle>Refund in {store}</DialogTitle>
           <DialogDescription>
-            Google returns {money(purchase.price_micros, purchase.currency)} to the player and takes the access away (a subscription
-            ends now). The game gets a revoke and revenue counts a refund. This cannot be undone.
+            {store} returns {money(left, purchase.currency)} to the player and the access is taken away (a subscription ends
+            now{purchase.store === "yandex_pay" ? "; when Yandex Pay finishes the refund, often a moment later" : ""}). The game gets a
+            revoke and revenue counts a refund. This cannot be undone.
           </DialogDescription>
         </DialogHeader>
         <Field label="Note (kept in the purchase's history)">

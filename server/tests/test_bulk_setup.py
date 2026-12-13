@@ -92,7 +92,7 @@ class CheckAppsTest(unittest.TestCase):
             {"store_app_id": "google:com.example.d", "platform": "android"},
         )
         self.assertEqual(errors[0], "apps.csv:3: build google:com.example.a is already on apps.csv:2")
-        self.assertIn("apps.csv:4: a web build needs a store: stripe or xsolla or telegram", errors)
+        self.assertIn("apps.csv:4: a web build needs a store: stripe or xsolla or telegram or yandex_pay", errors)
         self.assertTrue(any(e.startswith("apps.csv:5: store apple is not available on android (use google") for e in errors))
         self.assertTrue(any(e.startswith("apps.csv:6: platform must be one of android") for e in errors))
         line7 = [e for e in errors if e.startswith("apps.csv:7:")]
