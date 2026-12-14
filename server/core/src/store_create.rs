@@ -43,6 +43,10 @@ pub struct CreateInput {
     /// App Store subscriptions: reference name of the subscription group (created if missing).
     #[serde(default)]
     pub apple_group: String,
+    /// The app's own id of the product (the catalog id) when `product_id` is a build's id that differs.
+    /// Set by the module from the build's products; empty: `product_id`.
+    #[serde(default)]
+    pub catalog_id: String,
 }
 
 impl CreateInput {
@@ -1033,6 +1037,7 @@ mod tests {
             currency: "USD".into(),
             period: if kind == kind::SUBSCRIPTION { "P1M".into() } else { String::new() },
             apple_group: if kind == kind::SUBSCRIPTION { "Premium".into() } else { String::new() },
+            catalog_id: String::new(),
         }
     }
 

@@ -87,6 +87,19 @@ fn parse_request(json: &str) -> Result<CreateRequest, String> {
     Ok(r)
 }
 
+/// The picked product (`product_id` = its catalog id) as this build's store knows it: the id of the
+/// build's own product of that catalog id (`coins_150` for `COINS_PACK_150`), else the catalog id.
+/// Stripe names products by their catalog id (a build's id there is the Price the store assigned).
+fn in_build(db: &spacetimedb::Local, app: &GameApp, p: &CreateInput) -> CreateInput {
+    let catalog = p.product_id.clone();
+    let own = if config::app_store(app).id == store::STRIPE {
+        None
+    } else {
+        db.product().app_id().filter(&app.app_id).find(|o| o.catalog_id() == catalog).map(|o| o.product_id)
+    };
+    CreateInput { product_id: own.unwrap_or_else(|| catalog.clone()), catalog_id: catalog, ..p.clone() }
+}
+
 fn now(ctx: &ReducerContext) -> i64 {
     ctx.timestamp.to_micros_since_unix_epoch()
 }
@@ -115,6 +128,7 @@ pub fn admin_store_create(ctx: &ReducerContext, json: String) -> Result<(), Stri
         let app = ctx.db.game_app().app_id().find(app_id).ok_or(format!("[ERR_BAD_PRODUCT] unknown app_id {app_id}"))?;
         let info = config::app_store(&app);
         for p in &r.products {
+            let p = &in_build(&ctx.db, &app, p);
             if let Err(e) = p.validate(info) {
                 problems.push(format!("{} in {}: {e}", p.product_id, info.name));
                 continue;
@@ -254,7 +268,11 @@ fn finish(tx: &TxContext, job: &StoreCreateJob, input: &CreateInput, state: &Job
         period: input.period.clone(),
         apple_group: input.apple_group.trim().to_string(),
         // The product the admin picked: a Stripe Price id is still the app's `vip_month`.
-        catalog_id: purser_core::catalog::normalize_catalog_id(&job.product_id, store_product_id).unwrap_or_default(),
+        catalog_id: purser_core::catalog::normalize_catalog_id(
+            if input.catalog_id.is_empty() { &job.product_id } else { &input.catalog_id },
+            store_product_id,
+        )
+        .unwrap_or_default(),
         ..Product::new(&job.app_id, store_product_id, &job.kind)
     };
     let taken = |p: &Product| {
@@ -437,12 +455,19 @@ const PREVIEW_BUDGET_SECS: i64 = 20;
 pub fn preview(ctx: &mut impl Ctx, json: &str) -> Result<Value, String> {
     let r = parse_request(json)?;
     let ids = r.app_ids.clone();
-    let apps: Vec<GameApp> = ctx.tx(|tx| {
+    // Each build with the products as its store knows them.
+    let apps: Vec<(GameApp, Vec<CreateInput>)> = ctx.tx(|tx| {
         let who = crate::access::require_scoped(tx, purser_core::roles::Cap::Configure)?;
         for id in &ids {
             who.check_app(tx, id)?;
         }
-        ids.iter().map(|id| config::find_app(tx, id).ok_or(format!("unknown app {id}"))).collect::<Result<Vec<_>, String>>()
+        ids.iter()
+            .map(|id| {
+                let app = config::find_app(tx, id).ok_or(format!("unknown app {id}"))?;
+                let products = r.products.iter().map(|p| in_build(&tx.db, &app, p)).collect();
+                Ok((app, products))
+            })
+            .collect::<Result<Vec<_>, String>>()
     })?;
     let mut rows = Vec::new();
     let mut groups = serde_json::Map::new();
@@ -450,13 +475,13 @@ pub fn preview(ctx: &mut impl Ctx, json: &str) -> Result<Value, String> {
     // Each build is up to a few store listings: builds past the budget are left for another call.
     let budget = crate::ctx::Budget::new(ctx, PREVIEW_BUDGET_SECS);
     let mut pending: Vec<String> = Vec::new();
-    for app in &apps {
+    for (app, products) in &apps {
         if !budget.left() {
             pending.push(app.app_id.clone());
             continue;
         }
         let info = config::app_store(app);
-        let checks: Vec<(CreateInput, Result<(), String>)> = r.products.iter().map(|p| (p.clone(), p.validate(info))).collect();
+        let checks: Vec<(CreateInput, Result<(), String>)> = products.iter().map(|p| (p.clone(), p.validate(info))).collect();
         let wants_lookup = checks.iter().any(|(_, v)| v.is_ok());
         let existing = if wants_lookup { existing_in_store(ctx, app) } else { Ok(Vec::new()) };
         if let Err(e) = &existing {
@@ -472,9 +497,10 @@ pub fn preview(ctx: &mut impl Ctx, json: &str) -> Result<Value, String> {
                     None => ("create", String::new(), String::new()),
                 },
             };
+            // `product_id` is the picked (catalog) id, `build_product_id` the id the store gets.
             rows.push(json!({
-                "app_id": app.app_id, "store": info.id, "product_id": p.product_id, "kind": p.kind,
-                "status": status, "reason": reason, "store_product_id": store_product_id,
+                "app_id": app.app_id, "store": info.id, "product_id": p.catalog_id, "build_product_id": p.product_id,
+                "kind": p.kind, "status": status, "reason": reason, "store_product_id": store_product_id,
             }));
         }
         if info.id == store::APPLE && r.products.iter().any(|p| p.kind == purser_core::model::kind::SUBSCRIPTION) {

@@ -83,6 +83,37 @@ mod cases {
     }
 
     #[test]
+    fn a_build_with_its_own_product_id_gets_that_id_in_the_store() {
+        let w = World::new();
+        w.as_admin(false);
+        // The catalog says COINS_PACK_150 (the Unity config's id); this Google build sells it as coins_150.
+        let own = json!([{ "app_id": APP, "product_id": "coins_150", "catalog_id": "COINS_PACK_150", "kind": "consumable",
+            "price_micros": 990_000, "currency": "USD" }]);
+        w.test.with_reducer_tx(TestAuth::internal(), |ctx| crate::admin_upsert_products(ctx, own.to_string())).unwrap();
+        w.script("/oneTimeProducts?pageSize=100", 200, r#"{"oneTimeProducts":[]}"#);
+        w.script("/subscriptions?pageSize=100", 200, r#"{"subscriptions":[]}"#);
+        let preview = json!({ "app_ids": [APP], "products": [product("COINS_PACK_150", "consumable")] }).to_string();
+        let v = crate::store_create::preview(&mut w.ctx(), &preview).unwrap();
+        let r = &v["rows"][0];
+        assert_eq!(
+            (r["product_id"].as_str(), r["build_product_id"].as_str(), r["status"].as_str()),
+            (Some("COINS_PACK_150"), Some("coins_150"), Some("create")),
+            "{v}"
+        );
+
+        google_convert(&w);
+        w.script("/onetimeproducts/coins_150?allowMissing=true", 200, "{}");
+        w.script("purchaseOptions:batchUpdateStates", 200, "{}");
+        create(&w, &[APP], json!([product("COINS_PACK_150", "consumable")])).unwrap();
+        drive(&w);
+        let j = &jobs(&w)[0];
+        assert_eq!((j.status.as_str(), j.product_id.as_str(), j.store_product_id.as_str()), ("done", "coins_150", "coins_150"), "{}", j.error);
+        let p = local(&w, APP, "coins_150").unwrap();
+        assert_eq!(p.catalog_id(), "COINS_PACK_150", "the build's product keeps its catalog id");
+        assert!(local(&w, APP, "COINS_PACK_150").is_none());
+    }
+
+    #[test]
     fn a_pending_job_nothing_wakes_is_started_again_by_the_worker() {
         let w = World::new();
         w.as_admin(false);

@@ -1,1 +1,1 @@
-default-src 'none'; script-src 'sha256-3n24SdvkRvbZApsz05WrQEUlGoOC5rowa65lzMvn+Ow='; style-src 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; font-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'
+default-src 'none'; script-src 'sha256-KBzPZJCr8HOMytE3uxxjwDJXcXquAPgtbwHEEZB+hvU='; style-src 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; font-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'

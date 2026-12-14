@@ -47,7 +47,10 @@ interface Draft {
 interface PreviewRow {
   app_id: string
   store: string
+  /** The picked product (its catalog id). */
   product_id: string
+  /** Its id in this build, the one the store gets: the build's own product id, else the catalog id. */
+  build_product_id: string
   kind: Kind
   status: "create" | "exists" | "unsupported" | "invalid"
   reason: string
@@ -85,7 +88,7 @@ export function StoreCreateDialog({ open, ...props }: StoreCreateProps & { open:
 interface StoreCreateProps {
   apps: GameApp[]
   products: CreateSource[]
-  /** The build already lists this product id. */
+  /** The build already has a product with this id in the store. */
   listed: (appId: string, productId: string) => boolean
   /** Product ids ticked at first (the rows picked in the table). */
   preselected?: string[]
@@ -352,11 +355,19 @@ function StoreCreate({ apps, products, listed, preselected = [], onClose, onStar
               rowKey={(r) => `${r.app_id}/${r.product_id}`}
               columns={[
                 { title: "Build", cell: (r) => (appByid(r.app_id) ? buildLabel(appByid(r.app_id)!) : r.app_id) },
-                { title: "Product", cell: (r) => <Mono>{r.product_id}</Mono> },
+                {
+                  title: "Product",
+                  cell: (r) => (
+                    <div className="min-w-0">
+                      <Mono>{r.build_product_id}</Mono>
+                      {r.build_product_id !== r.product_id && <div className="text-xs text-muted-foreground">{r.product_id}</div>}
+                    </div>
+                  ),
+                },
                 { title: "Result", cell: (r) => <Tone tone={statusTone[r.status]}>{r.status === "exists" ? "already in the store" : r.status === "create" ? "will be created" : r.status}</Tone> },
                 {
                   title: "",
-                  cell: (r) => <span className="text-xs text-muted-foreground">{r.reason || (r.store_product_id && r.store_product_id !== r.product_id ? r.store_product_id : "")}</span>,
+                  cell: (r) => <span className="text-xs text-muted-foreground">{r.reason || (r.store_product_id && r.store_product_id !== r.build_product_id ? r.store_product_id : "")}</span>,
                 },
               ]}
             />

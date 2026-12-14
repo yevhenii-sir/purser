@@ -14,6 +14,7 @@
 
 ### Fixed
 
+- **Create in store** sent every store the product's catalog id: a Google Play build selling `COINS_PACK_150` as `coins_150` got `invalid` (Google ids are lowercase), and a store that took the id would have got a product the build does not sell. Each build's store now gets the build's own id of the product (the catalog id when the build has none yet; Stripe still names products by their catalog id), and the created product keeps its catalog id. The preview shows the id each build gets, and **Add them to this app's products** no longer offers products a build already lists under its own id.
 - The Add an app wizard's Store keys step called a key "set" when only default had it: for a build of another developer account that is another account's key, marked **from default: another account's key** now. A key typed for a build on the default account replaced the one every other app reads from default without a word: the field names those apps, and saving asks first.
 
 ## 0.15.0 - 2026-11-28

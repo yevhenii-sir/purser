@@ -182,7 +182,11 @@ function storeCreatePreview(json: string) {
       const reason = status !== "unsupported" ? ""
         : store.product_create.length ? `${store.name} cannot create ${p.kind.replace("_", "-")} products here`
         : `${store.name} products are created in the store's own console`
-      return { app_id: a.app_id, store: store.id, product_id: p.product_id, kind: p.kind, status, reason, store_product_id: has ? String(has.product_id) : "" }
+      const own = has && store.id !== "stripe" ? String(has.product_id) : p.product_id
+      return {
+        app_id: a.app_id, store: store.id, product_id: p.product_id, build_product_id: own, kind: p.kind, status, reason,
+        store_product_id: has ? String(has.product_id) : "",
+      }
     })
   })
   const apple = (S.tables.game_app || []).filter((a: Row) => q.app_ids.includes(a.app_id) && storeOf(a as GameApp).id === "apple")

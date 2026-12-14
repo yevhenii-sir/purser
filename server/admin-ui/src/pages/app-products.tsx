@@ -346,7 +346,7 @@ export function AppProductsTab({ data, go }: TabProps) {
       </Section>
       {<StoreJobs key={jobsKey} apps={g.apps} onFinished={products.reload} />}
       <ProductDialog editing={editing} apps={g.apps} onClose={() => setEditing(null)} onSaved={products.reload} />
-      <StoreCreateDialog open={dialog === "create"} apps={g.apps} preselected={chosen.map((r) => r.product_id)} listed={(app, id) => !!rows.find((r) => r.product_id === id)?.by[app]} onClose={() => setDialog(null)} onStarted={() => { products.reload(); setJobsKey((k) => k + 1) }}
+      <StoreCreateDialog open={dialog === "create"} apps={g.apps} preselected={chosen.map((r) => r.product_id)} listed={(app, id) => rows.some((r) => r.by[app]?.product_id === id)} onClose={() => setDialog(null)} onStarted={() => { products.reload(); setJobsKey((k) => k + 1) }}
         products={rows.map((r) => {
           const common = commonPrice(r, g.apps)
           const prices = Object.fromEntries(g.apps.flatMap((a) => {
