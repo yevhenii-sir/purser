@@ -303,6 +303,23 @@ fn profile_size(n: usize) -> Run {
         }
     }
     run.add("ledger: reindex (sum / slowest step)", started.elapsed().as_secs_f64() * 1e6, slowest, format!("{steps} steps"));
+
+    // --- archive: every row is older than its age now ---
+    let settings = json!({ "enabled": true, "endpoint": "https://s3.example.com", "region": "us-east-1", "bucket": "purser-archive", "prefix": "p", "after_days": 180 });
+    w.as_admin(true);
+    w.test.with_reducer_tx(TestAuth::internal(), |ctx| crate::archive::admin_set_archive(ctx, settings.to_string())).unwrap();
+    w.set_secret(config::secret_name::ARCHIVE_S3_ACCESS_KEY, "AKID:secret");
+    w.script("s3.example.com", 200, "");
+    w.advance_clock(200 * 86_400);
+    // The oldest days of the seeded ledger hold subscriptions and non-consumables only: the first
+    // steps move the cursor past them, the later ones archive.
+    run.time(&w, "archive: one batch (prepare + upload + delete)", 20, |w, _| {
+        let mut ctx = w.ctx();
+        let budget = crate::ctx::Budget::new(&ctx, crate::ctx::WORKER_BUDGET_SECS);
+        crate::archive::step(&mut ctx, budget);
+        w.read(crate::archive::state).archived
+    }, |n| format!("{n} archived"));
+    run.time(&w, "archive: prepare a batch (read + build the file)", 3, |w, _| w.read(|tx| crate::archive::prepare(tx).map(|b| b.body.len())), |b| format!("{} KB", b.unwrap_or(0) / 1024));
     run
 }
 

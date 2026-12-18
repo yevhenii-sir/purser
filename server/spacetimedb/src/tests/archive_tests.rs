@@ -579,3 +579,72 @@ fn the_player_page_shows_the_archive_id() {
     let p = super::players_tests::profile(&w, "player-1");
     assert_eq!(p["archive_id"], purser_core::support::erased_user_id("player-1"));
 }
+
+/// Two Steam consumables 500 days old with their finished orders.
+fn steam_purchases(w: &World) {
+    use crate::steam::{steam_order, SteamOrder};
+    w.write(|tx| {
+        let product = Product::new(APP, "gems", kind::CONSUMABLE);
+        for order_id in [7001u64, 7002] {
+            let mut p = Purchase::new(store::STEAM, &format!("T{order_id}"), APP, &product, "player-1", NOW_MICROS);
+            p.purchase_token = order_id.to_string();
+            p.status = status::COMPLETED.into();
+            p.next_attempt_at_micros = 0;
+            crate::ledger::insert_purchase(tx, p);
+            tx.db.steam_order().insert(SteamOrder {
+                order_id, app_id: APP.into(), product_id: "gems".into(), user_id: "player-1".into(), steam_id: 7656,
+                item_id: 1, status: "finalized".into(), trans_id: format!("T{order_id}"), agreement_id: String::new(),
+                amount: 99, currency: "USD".into(), country: "DE".into(), sandbox: false, created_at_micros: NOW_MICROS,
+                updated_at_micros: NOW_MICROS, next_check_at_micros: 0, attempts: 0, last_error: String::new(),
+            });
+        }
+    });
+}
+
+#[test]
+fn finished_orders_leave_with_their_purchase_only() {
+    use crate::steam::steam_order;
+    let w = World::new();
+    steam_purchases(&w);
+    enable_archive(&w, 400);
+    w.advance_clock(500 * DAY_SECS);
+    use crate::ctx::Ctx;
+    let batch = w.ctx().tx(|tx| crate::archive::prepare(tx)).expect("a batch");
+    assert!(batch.body.contains("\"table\":\"steam_order\""), "{}", batch.body);
+    assert!(!batch.body.contains("7656"), "the Steam id is hashed");
+    // One of them changes after the file was built: it stays, and so does its order.
+    w.write(|tx| {
+        let mut p = tx.db.purchase().id().find("steam:T7002".to_string()).unwrap();
+        p.updated_at_micros += 1;
+        tx.db.purchase().id().update(p);
+    });
+    w.ctx().tx(|tx| crate::archive::finish(tx, &batch, Ok(200)));
+    let orders: Vec<u64> = w.read(|tx| tx.db.steam_order().iter().map(|o| o.order_id).collect());
+    assert_eq!(orders, [7002], "only the archived purchase's order leaves");
+}
+
+#[test]
+fn a_batch_holds_at_most_its_size() {
+    let w = World::new();
+    w.write(|tx| {
+        let product = Product::new(APP, "gems", kind::CONSUMABLE);
+        let total = 2 * crate::archive::BATCH as i64 + 100;
+        for n in 0..total {
+            let mut p = Purchase::new(store::GOOGLE, &format!("GPA.b{n}"), APP, &product, "player-1", NOW_MICROS + n * 1_000_000);
+            p.status = status::COMPLETED.into();
+            p.next_attempt_at_micros = 0;
+            crate::ledger::insert_purchase(tx, p);
+        }
+    });
+    enable_archive(&w, 400);
+    bucket_answers(&w, 200, "");
+    w.advance_clock(500 * DAY_SECS);
+    use crate::ctx::Ctx;
+    let batch = w.ctx().tx(|tx| crate::archive::prepare(tx)).expect("a batch");
+    assert_eq!(batch.body.lines().count(), crate::archive::BATCH);
+    for _ in 0..4 {
+        archive_step(&w);
+    }
+    assert_eq!(state(&w).archived, 2 * crate::archive::BATCH as u64 + 100, "the next batches take the rest");
+    assert_eq!(state(&w).files, 3);
+}

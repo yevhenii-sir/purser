@@ -51,7 +51,7 @@ pub(crate) fn insert_shadow(tx: &ReducerContext, row: ArchivedPurchase) {
 
 const STATE_KEY: &str = "archive";
 /// Ledger rows read for one file (at most; rows of one `updated_at_micros` are never split).
-pub const BATCH: usize = 500;
+pub const BATCH: usize = 250;
 /// First window of `updated_at_micros` read for a batch: a day.
 const FIRST_WINDOW_MICROS: i64 = 86_400_000_000;
 const FIRST_RETRY_MICROS: i64 = 60_000_000;
@@ -150,8 +150,8 @@ pub struct Batch {
     secret: String,
     /// `(ledger id, updated_at_micros, hashed owner)` of every row in the file.
     rows: Vec<(String, i64, String)>,
-    /// Orders written with them: `(table, key)`.
-    orders: Vec<(&'static str, String)>,
+    /// Orders written with them: `(ledger id, table, key)`; they leave with their purchase.
+    orders: Vec<(String, &'static str, String)>,
     /// Where the next batch starts.
     next_cursor: i64,
     /// The first day no archived row has an event on (the boundary once the file is stored).
@@ -199,17 +199,27 @@ pub fn prepare(tx: &ReducerContext) -> Option<Batch> {
         }
         tx.db.purchase().updated_at_micros().filter(lo..=hi).collect::<Vec<Purchase>>()
     });
-    let next_cursor = read.next.unwrap_or(cutoff).min(cutoff);
+    let mut next_cursor = read.next.unwrap_or(cutoff).min(cutoff);
+    // A window can hold many more rows than a batch: the oldest `BATCH`, never splitting the rows
+    // of one `updated_at_micros` (the next batch starts at the first value left out).
+    let mut candidates = read.rows;
+    if candidates.len() > BATCH {
+        candidates.sort_by(|a, b| (a.updated_at_micros, a.id.as_str()).cmp(&(b.updated_at_micros, b.id.as_str())));
+        let cut = candidates[BATCH].updated_at_micros;
+        let keep = if candidates[0].updated_at_micros == cut { cut + 1 } else { cut };
+        candidates.retain(|p| p.updated_at_micros < keep);
+        next_cursor = keep.min(next_cursor);
+    }
     let mut lines = Vec::new();
     let mut rows = Vec::new();
     let mut orders = Vec::new();
-    for p in read.rows {
+    for p in candidates {
         if !purser_core::archive::closed(&facts(tx, &p, now), cutoff) {
             continue;
         }
         let row_orders = orders_of(tx, &p);
         lines.push(line(tx, &p, &row_orders, now));
-        orders.extend(row_orders.into_iter().map(|(table, key, _)| (table, key)));
+        orders.extend(row_orders.into_iter().map(|(table, key, _)| (p.id.clone(), table, key)));
         rows.push((p.id.clone(), p.updated_at_micros, purser_core::support::erased_user_id(&p.user_id)));
     }
     if rows.is_empty() {
@@ -237,10 +247,10 @@ pub fn finish(tx: &ReducerContext, b: &Batch, result: Result<u16, String>) {
                 let same = tx.db.purchase().id().find(id.clone()).is_some_and(|p| p.updated_at_micros == *updated);
                 if same && crate::ledger::archive_remove(tx, id, owner.clone()) {
                     archived += 1;
+                    for (_, table, key) in b.orders.iter().filter(|(of, ..)| of == id) {
+                        delete_order(tx, table, key);
+                    }
                 }
-            }
-            for (table, key) in &b.orders {
-                delete_order(tx, table, key);
             }
             s = state(tx);
             s.last_run_micros = now;

@@ -125,10 +125,12 @@ pub const LOG_DETAILS_KEPT: &[&str] = &[
 const ORDER_ACCOUNT_COLUMNS: &[&str] = &["user_id", "steam_id", "previous_user_id"];
 
 fn hashed(v: &Value) -> Value {
-    match v.as_str() {
-        Some("") => Value::String(String::new()),
-        Some(id) => Value::String(erased_user_id(id)),
-        None => v.clone(),
+    match v {
+        Value::String(id) if id.is_empty() => Value::String(String::new()),
+        Value::String(id) => Value::String(erased_user_id(id)),
+        // A numeric account id (a Steam id): hashed as its decimal text.
+        Value::Number(n) => Value::String(erased_user_id(&n.to_string())),
+        _ => v.clone(),
     }
 }
 
@@ -303,6 +305,8 @@ mod tests {
         assert_eq!(out["user_id"], erased_user_id("p-1"));
         assert_eq!(out["order_id"], 5);
         assert_eq!(out["table"], "steam_order");
+        let numeric = scrub_order("steam_order", &json!({"steam_id": 76561198000000000u64}));
+        assert_eq!(numeric["steam_id"], erased_user_id("76561198000000000"), "a numeric id is hashed too");
     }
 
     #[test]

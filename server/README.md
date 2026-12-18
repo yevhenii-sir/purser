@@ -141,6 +141,7 @@ A secret key is `{scope}/{name}`, where scope is an app id, an account name or `
 | `steam_publisher_key` | Steamworks publisher Web API key (Users & Permissions → Manage Groups; one per publisher group) |
 | `spacetime_token` | long-lived token of an identity trusted by the game module |
 | `webhook_secret` | HMAC key for webhook delivery |
+| `archive_s3_access_key` | `ACCESS_KEY_ID:SECRET_ACCESS_KEY` of the archive's storage, `default` scope, allowed to put objects; see [docs/archive.md](../docs/archive.md) |
 | `alert_telegram_bot_token`, `alert_slack_webhook_url`, `alert_discord_webhook_url`, `alert_webhook_secret` | alert channels, in the scope of the channel (`alert-<id>`; set them on the Alerts page); see [docs/alerts.md](../docs/alerts.md) |
 
 ### Loading: `seed.py`
@@ -424,7 +425,7 @@ For uptime monitors. `200` with `status`: `healthy`; `starting` right after a pu
 
 ### `GET /metrics`
 
-Prometheus text format (gauges) for a scraper with the `metrics_token` secret (`default` scope; the admin page's Server page creates it): `Authorization: Bearer <token>`, 401 with a wrong one, 404 while the secret is not set. `purser_build_info{version}`, `purser_worker_age_seconds`, the queue as in `/healthz` (`purser_pending_purchases`, `purser_due_purchases`, `purser_oldest_due_seconds`, `purser_stuck_purchases`, `purser_blocked_purchases`, `purser_queue_drainers`), `purser_integration_outbox`, `purser_integration_dead`, `purser_alerts_active`, ledger rows by build and status (`purser_purchases{app_id,status}`), `purser_store_notification_age_seconds{app_id}`, and today's production numbers per build (UTC): `purser_revenue_today_gross_usd`, `purser_revenue_today_refunded_usd`, `purser_paid_purchases_today`, `purser_refunds_today`. Every number is read from a counter table or today's revenue rows: a scrape costs the same however long the ledger is.
+Prometheus text format (gauges) for a scraper with the `metrics_token` secret (`default` scope; the admin page's Server page creates it): `Authorization: Bearer <token>`, 401 with a wrong one, 404 while the secret is not set. `purser_build_info{version}`, `purser_worker_age_seconds`, the queue as in `/healthz` (`purser_pending_purchases`, `purser_due_purchases`, `purser_oldest_due_seconds`, `purser_stuck_purchases`, `purser_blocked_purchases`, `purser_queue_drainers`), `purser_integration_outbox`, `purser_integration_dead`, `purser_alerts_active`, ledger rows by build and status (`purser_purchases{app_id,status}`), `purser_store_notification_age_seconds{app_id}`, and today's production numbers per build (UTC): `purser_revenue_today_gross_usd`, `purser_revenue_today_refunded_usd`, `purser_paid_purchases_today`, `purser_refunds_today`; the archive's `purser_archived_purchases_total` and `purser_archive_last_ok_timestamp_seconds` (once it stored a file). Every number is read from a counter table or today's revenue rows: a scrape costs the same however long the ledger is.
 
 ## Delivery to the game
 

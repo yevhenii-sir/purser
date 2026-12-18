@@ -87,6 +87,7 @@ nav:
   - Running the server:
       - Self-hosting: self-hosting.md
       - Moving to another server: moving-servers.md
+      - Archive of old purchases: archive.md
       - Troubleshooting: troubleshooting.md
   - Migrating:
       - From Adapty: migrating-from-adapty.md

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Added
+
+- **Archive of old purchases** (Server → Archive, [docs/archive.md](docs/archive.md)): purchases nothing can happen to any more (completed, refunded or rejected consumables, ended subscription renewals) unchanged for `after_days` (default 400) move to S3-compatible storage (AWS S3, R2, B2, MinIO) as JSON lines and leave the database, one file of up to 250 a minute, deleted only after the storage took the file. Non-consumables, the first, first paid and newest rows of a subscription and anything still open are never archived. The files carry no player, store account or device ids (`erased:<hash>`, the id erasing a player gives). Revenue totals and the Overview counters stay; a revenue rebuild recounts only the days after the archive's boundary, and imports dated before it are refused (`ERR_BEFORE_ARCHIVE`). A shadow of each archived transaction keeps a replayed receipt from being granted again (the same player gets its final status, another `ERR_TX_CLAIMED`). **Test** stores a small object; an upload the storage refuses stops the archive and raises the new `archive_failing` alert. The player page shows a player's archive id; Purchases, Revenue and paywall results say when a period reaches before the boundary; `/metrics` reports `purser_archived_purchases_total`. Off by default. New secret `archive_s3_access_key`, new tables `archived_purchase`, `archive_state` (migrate in place).
+
 ## 0.16.0 - 2026-12-18
 
 **In short:** SpacetimeDB 2.19 and upgrades through several releases with one command (`upgrade.py`, `publish.sh` with Docker), each release publishing in place over the one before it, with a migration when its tables change; the Yandex Pay store; Reinstate on the player page; Unity's Xsolla Pay Station through Xsolla's own SDKs; Create in store sends each store the build's own product id.
