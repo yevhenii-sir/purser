@@ -2,7 +2,11 @@
 
 ## Unreleased
 
-**Upgrade:** in place over 0.15.0, on a SpacetimeDB 2.19.0+ server (maincloud is). From this release on, a database several releases behind upgrades with `python upgrade.py --database <your-billing-db>` (Docker: `./publish.sh`), which publishes every release in between, in order.
+## 0.16.0 - 2026-12-18
+
+**In short:** SpacetimeDB 2.19 and upgrades through several releases with one command (`upgrade.py`, `publish.sh` with Docker), each release publishing in place over the one before it, with a migration when its tables change; the Yandex Pay store; Reinstate on the player page; Unity's Xsolla Pay Station through Xsolla's own SDKs; Create in store sends each store the build's own product id.
+
+**Upgrade:** in place over 0.15.0, on a SpacetimeDB 2.19.0+ server (maincloud is; Docker: `SPACETIMEDB_VERSION=v2.19.0`). From this release on, a database several releases behind upgrades with `python upgrade.py --database <your-billing-db>` (Docker: `./publish.sh`), which publishes every release in between, in order. Unity: code that set `XsollaOptions.OpenUrl` moves to `XsollaOptions.PayStation`; update the Unity package (or the SDK) to 0.16.0 with the server.
 
 ### Added
 

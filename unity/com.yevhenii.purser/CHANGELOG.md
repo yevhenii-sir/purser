@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.16.0] - 2026-12-18
+
 ### Added
 
 - `YandexPayStoreAdapter` (`BillingStores.YandexPay`, a `yandex_pay` build): one-time purchases in roubles on Yandex
