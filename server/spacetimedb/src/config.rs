@@ -60,6 +60,9 @@ pub mod secret_name {
     /// S3-compatible export: `ACCESS_KEY_ID:SECRET_ACCESS_KEY` of a key allowed to put objects into
     /// the bucket (Signature V4).
     pub const S3_ACCESS_KEY: &str = "s3_access_key";
+    /// The archive's storage (docs/archive.md): `ACCESS_KEY_ID:SECRET_ACCESS_KEY` allowed to put
+    /// objects into its bucket. Server-wide (`default` scope).
+    pub const ARCHIVE_S3_ACCESS_KEY: &str = "archive_s3_access_key";
     /// Singular → Developer Tools → SDK Integration → SDK keys: the SDK key (`a` of the S2S API).
     pub const SINGULAR_SDK_KEY: &str = "singular_sdk_key";
     /// Branch → Account settings → Branch key (`key_live_...`), sent in the event body.
@@ -126,6 +129,7 @@ pub mod secret_name {
                 | ALERT_DISCORD_WEBHOOK_URL
                 | ALERT_WEBHOOK_SECRET
                 | METRICS_TOKEN
+                | ARCHIVE_S3_ACCESS_KEY
         )
     }
 }

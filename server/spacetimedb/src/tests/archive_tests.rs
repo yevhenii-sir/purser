@@ -173,3 +173,178 @@ fn the_ledger_never_records_an_archived_transaction_again() {
     assert!(answers[1].contains("ERR_TX_CLAIMED"), "{}", answers[1]);
     assert!(w.find_purchase().is_none());
 }
+
+// ---------------------------------------------------------------------
+// The archive job
+// ---------------------------------------------------------------------
+
+const BUCKET_HOST: &str = "s3.example.com";
+const DAY_SECS: i64 = 86_400;
+
+fn enable_archive(w: &World, after_days: i64) {
+    w.as_admin(true);
+    let settings = json!({
+        "enabled": true, "endpoint": format!("https://{BUCKET_HOST}"), "region": "us-east-1",
+        "bucket": "purser-archive", "prefix": "ledger", "after_days": after_days,
+    });
+    w.test.with_reducer_tx(TestAuth::internal(), |ctx| crate::archive::admin_set_archive(ctx, settings.to_string())).unwrap();
+    w.set_secret(crate::config::secret_name::ARCHIVE_S3_ACCESS_KEY, "AKID:secret-key");
+}
+
+/// The bucket answers `status` from now on (the fake takes the first scripted answer that matches).
+fn bucket_answers(w: &World, status: u16, body: &str) {
+    w.fake.borrow_mut().overrides.retain(|(needle, _, _)| needle != BUCKET_HOST);
+    w.script(BUCKET_HOST, status, body);
+}
+
+fn archive_step(w: &World) {
+    let mut ctx = w.ctx();
+    let budget = crate::ctx::Budget::new(&ctx, crate::ctx::WORKER_BUDGET_SECS);
+    crate::archive::step(&mut ctx, budget);
+}
+
+fn state(w: &World) -> crate::archive::ArchiveState {
+    w.read(crate::archive::state)
+}
+
+fn uploads(w: &World) -> Vec<String> {
+    w.fake.borrow().calls.iter().filter(|c| c.starts_with("PUT ") && c.contains(BUCKET_HOST)).cloned().collect()
+}
+
+#[test]
+fn nothing_happens_while_the_archive_is_off() {
+    let w = World::new();
+    w.verify("player-1", "gems");
+    w.advance_clock(500 * DAY_SECS);
+    archive_step(&w);
+    assert!(uploads(&w).is_empty());
+    assert!(w.find_purchase().is_some());
+}
+
+#[test]
+fn an_old_closed_row_goes_to_the_bucket_and_leaves_the_database() {
+    let w = World::new();
+    w.verify("player-1", "gems");
+    enable_archive(&w, 400);
+    bucket_answers(&w, 200, "");
+    w.advance_clock(500 * DAY_SECS);
+    w.run_worker();
+
+    let put = uploads(&w);
+    assert_eq!(put.len(), 1, "{put:?}");
+    assert!(put[0].contains("/purser-archive/ledger/dt%3D"), "{}", put[0]);
+    assert!(put[0].contains(&format!("\"id\":\"{LEDGER_ID}\"")), "{}", put[0]);
+    assert!(put[0].contains(&purser_core::support::erased_user_id("player-1")), "the player id is hashed");
+    assert!(!put[0].contains("player-1"), "no player id in the file");
+    assert!(w.find_purchase().is_none());
+    assert_eq!(log_len(&w, LEDGER_ID), 0);
+    assert_eq!(shadow(&w, LEDGER_ID).unwrap().status, status::COMPLETED);
+    let s = state(&w);
+    assert_eq!((s.archived, s.files), (1, 1));
+    assert!(s.boundary_day > 0);
+    assert!(s.last_error.is_empty());
+}
+
+#[test]
+fn young_and_open_rows_stay() {
+    let w = World::new();
+    w.verify("player-1", "no_ads");
+    enable_archive(&w, 400);
+    bucket_answers(&w, 200, "");
+    w.advance_clock(500 * DAY_SECS);
+    w.write(|tx| {
+        // A consumable bought 100 days ago.
+        let mut p = tx.db.purchase().id().find(LEDGER_ID.to_string()).unwrap();
+        p.id = "google:GPA.young".into();
+        p.transaction_id = "GPA.young".into();
+        p.product_id = "gems".into();
+        p.kind = kind::CONSUMABLE.into();
+        p.status = status::COMPLETED.into();
+        p.updated_at_micros = tx.timestamp.to_micros_since_unix_epoch() - 100 * DAY_SECS * 1_000_000;
+        tx.db.purchase().insert(p);
+    });
+    archive_step(&w);
+    assert!(uploads(&w).is_empty());
+    assert!(w.find_purchase().is_some(), "a non-consumable stays");
+}
+
+#[test]
+fn a_failed_upload_deletes_nothing() {
+    let w = World::new();
+    w.verify("player-1", "gems");
+    enable_archive(&w, 400);
+    w.advance_clock(500 * DAY_SECS);
+    bucket_answers(&w, 500, "slow down");
+    archive_step(&w);
+    assert!(w.find_purchase().is_some());
+    let s = state(&w);
+    assert!(!s.last_error.is_empty());
+    assert!(s.retry_at_micros > w.now_secs() * 1_000_000);
+    assert!(!s.config_error);
+    archive_step(&w);
+    assert_eq!(uploads(&w).len(), 1, "waits before the next try");
+
+    super::alerts_tests::setup_alerts(&w, false);
+    w.advance_clock(DAY_SECS);
+    bucket_answers(&w, 403, "AccessDenied");
+    archive_step(&w);
+    assert!(state(&w).config_error);
+    assert!(w.find_purchase().is_some());
+    let messages = super::alerts_tests::alert_messages(&w);
+    assert!(messages.iter().any(|m| m.rule == purser_core::alerts::rule::ARCHIVE_FAILING), "{messages:?}");
+    w.advance_clock(DAY_SECS);
+    archive_step(&w);
+    assert_eq!(uploads(&w).len(), 2, "stopped until the setup changes");
+
+    enable_archive(&w, 400);
+    assert!(!state(&w).config_error && state(&w).retry_at_micros == 0, "saving the settings retries at once");
+    bucket_answers(&w, 200, "");
+    archive_step(&w);
+    assert!(w.find_purchase().is_none());
+}
+
+#[test]
+fn a_row_that_changed_after_the_file_stays() {
+    let w = World::new();
+    w.verify("player-1", "gems");
+    enable_archive(&w, 400);
+    w.advance_clock(500 * DAY_SECS);
+    use crate::ctx::Ctx;
+    let batch = w.ctx().tx(|tx| crate::archive::prepare(tx)).expect("a batch");
+    w.write(|tx| {
+        let mut p = tx.db.purchase().id().find(LEDGER_ID.to_string()).unwrap();
+        p.status = status::REVOKED.into();
+        p.updated_at_micros = tx.timestamp.to_micros_since_unix_epoch();
+        tx.db.purchase().id().update(p);
+    });
+    w.ctx().tx(|tx| crate::archive::finish(tx, &batch, Ok(200)));
+    assert!(w.find_purchase().is_some(), "changed after the file was built");
+    assert!(shadow(&w, LEDGER_ID).is_none());
+    assert_eq!(state(&w).archived, 0);
+}
+
+#[test]
+fn the_job_stops_while_moving() {
+    let w = World::new();
+    w.verify("player-1", "gems");
+    enable_archive(&w, 400);
+    bucket_answers(&w, 200, "");
+    w.advance_clock(500 * DAY_SECS);
+    w.write(|tx| crate::settings::set(tx, crate::settings::key::MOVE, "{}"));
+    archive_step(&w);
+    assert!(uploads(&w).is_empty());
+}
+
+#[test]
+fn a_late_refund_of_an_archived_purchase_is_counted_not_applied() {
+    let w = World::new();
+    w.verify("player-1", "gems");
+    assert!(archive_row(&w, LEDGER_ID));
+    let body = json!({ "orderId": ORDER, "purchaseState": 0, "consumptionState": 1 }).to_string();
+    let mut st = purser_core::google::parse_product_purchase(PACKAGE, "gems", TOKEN, &body).unwrap();
+    st.state = purser_core::model::TxState::Revoked;
+    use crate::ctx::Ctx;
+    assert!(w.ctx().tx(|tx| crate::ledger::record_inactive(tx, &st, "voided")).is_none());
+    assert_eq!(state(&w).late_events, 1);
+    assert!(w.find_purchase().is_none());
+}

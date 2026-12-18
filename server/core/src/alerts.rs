@@ -29,6 +29,9 @@ pub mod rule {
     pub const REFUND_SPIKE: &str = "refund_spike";
     /// A build that sells every day has sold nothing for `no_purchases_hours`.
     pub const NO_PURCHASES: &str = "no_purchases";
+    /// The archive could not store its files: the storage refused the key, the bucket or the
+    /// upload (docs/archive.md). Nothing leaves the database meanwhile.
+    pub const ARCHIVE_FAILING: &str = "archive_failing";
     /// The daily summary of each app (not a problem: no throttle, nothing to resolve).
     pub const DIGEST: &str = "digest";
     /// A test message from the admin page.
@@ -47,6 +50,7 @@ pub mod rule {
         REVENUE_DROP,
         REFUND_SPIKE,
         NO_PURCHASES,
+        ARCHIVE_FAILING,
         DIGEST,
     ];
 
@@ -54,7 +58,7 @@ pub mod rule {
     pub fn resolves(rule: &str) -> bool {
         matches!(
             rule,
-            DELIVERY_FAILING | STORE_AUTH | NOTIFICATIONS_SILENT | NOTIFICATION_REJECTED | FX_FAILING | QUEUE_BEHIND | REVENUE_DROP | REFUND_SPIKE | NO_PURCHASES
+            DELIVERY_FAILING | STORE_AUTH | NOTIFICATIONS_SILENT | NOTIFICATION_REJECTED | FX_FAILING | QUEUE_BEHIND | REVENUE_DROP | REFUND_SPIKE | NO_PURCHASES | ARCHIVE_FAILING
         )
     }
 }
@@ -121,6 +125,7 @@ pub struct Rules {
     pub no_purchases_hours: u32,
     /// ... at a build that averaged at least this many paid purchases a day over the last 7 days.
     pub no_purchases_min_daily: u32,
+    pub archive_failing: bool,
     /// A daily summary of each app: yesterday's revenue, purchases, subscriptions and refunds.
     pub digest: bool,
     /// Hour of the day (UTC) the summary is sent at.
@@ -155,6 +160,7 @@ impl Default for Rules {
             no_purchases: true,
             no_purchases_hours: 24,
             no_purchases_min_daily: 5,
+            archive_failing: true,
             digest: false,
             digest_hour: 8,
             window_hours: 6,
@@ -226,6 +232,7 @@ impl Rules {
             rule::REVENUE_DROP => self.revenue_drop,
             rule::REFUND_SPIKE => self.refund_spike,
             rule::NO_PURCHASES => self.no_purchases,
+            rule::ARCHIVE_FAILING => self.archive_failing,
             rule::DIGEST => self.digest,
             rule::TEST => true,
             _ => false,
@@ -336,6 +343,7 @@ pub fn rule_title(rule: &str) -> &'static str {
         rule::REVENUE_DROP => "Revenue dropped",
         rule::REFUND_SPIKE => "Refunds spiked",
         rule::NO_PURCHASES => "No purchases",
+        rule::ARCHIVE_FAILING => "Archive uploads fail",
         rule::DIGEST => "Daily summary",
         rule::TEST => "Test alert",
         rule::HELD => "More alerts were held back",
@@ -354,6 +362,7 @@ fn resolved_title(rule: &str) -> &'static str {
         rule::REVENUE_DROP => "Revenue is back to normal",
         rule::REFUND_SPIKE => "Refunds are back to normal",
         rule::NO_PURCHASES => "Purchases come in again",
+        rule::ARCHIVE_FAILING => "Archive uploads work again",
         _ => "Resolved",
     }
 }
@@ -374,6 +383,9 @@ pub fn rule_hint(rule: &str) -> &'static str {
             "The store's notification was refused: a Google Play push token that does not name the build's service account and audience, or a secret in the URL that does not match apple_notification_secret. Copy the settings from the app's Setup tab into the store console."
         }
         rule::FX_FAILING => "The ECB rates source (api.frankfurter.dev) is unreachable; revenue in USD uses older rates meanwhile.",
+        rule::ARCHIVE_FAILING => {
+            "The storage refused the archive's upload: check the endpoint, bucket and archive_s3_access_key on the Server page (Archive, Test). Old rows stay in the database until it works."
+        }
         rule::QUEUE_BEHIND => {
             "Players wait for their rewards. Check the errors of the waiting purchases on the Overview page: a slow store or game server, or more due than the queue drainers take (raise the worker_lanes setting)."
         }
@@ -494,6 +506,7 @@ pub fn admin_hash(rule: &str, game_key: &str) -> String {
         rule::STORE_AUTH | rule::NOTIFICATIONS_SILENT | rule::NOTIFICATION_REJECTED => app("setup"),
         rule::INTEGRATION_FAILED => app("integrations"),
         rule::FX_FAILING => "revenue".into(),
+        rule::ARCHIVE_FAILING => "server".into(),
         rule::QUEUE_BEHIND => "overview".into(),
         rule::REVENUE_DROP | rule::DIGEST => "revenue".into(),
         rule::REFUND_SPIKE | rule::NO_PURCHASES => "purchases".into(),
@@ -975,6 +988,9 @@ mod tests {
         let r = Rules::parse("").unwrap();
         assert_eq!((r.delivery_attempts, r.silent_days, r.window_hours, r.fx_failing_hours), (3, 3, 6, 24));
         assert!(r.enabled(rule::STORE_AUTH) && r.enabled(rule::TEST) && !r.enabled("nope"));
+        assert!(r.enabled(rule::ARCHIVE_FAILING) && rule::resolves(rule::ARCHIVE_FAILING) && rule::ALL.contains(&rule::ARCHIVE_FAILING));
+        assert_eq!(rule_title(rule::ARCHIVE_FAILING), "Archive uploads fail");
+        assert!(!Rules::parse(r#"{"archive_failing": false}"#).unwrap().enabled(rule::ARCHIVE_FAILING));
         let partial = Rules::parse(r#"{"store_auth": false, "window_hours": 1}"#).unwrap();
         assert!(!partial.store_auth && partial.delivery_failing);
         assert_eq!(partial.window_micros(), H);

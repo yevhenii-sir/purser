@@ -1016,6 +1016,9 @@ pub(crate) fn put_credential(ctx: &ReducerContext, scope: &str, name: &str, valu
     }
     drop_cached_tokens(ctx, scope, name);
     crate::ledger::unblock(ctx, Some(scope));
+    if name == config::secret_name::ARCHIVE_S3_ACCESS_KEY {
+        crate::archive::retry_now(ctx);
+    }
     log::info!("Credential {key} updated");
     Ok(())
 }

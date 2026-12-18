@@ -283,6 +283,11 @@ pub fn admin_remove_admin(ctx: &ReducerContext, identity_hex: String) -> Result<
 // Reads for admins who are not the owner
 // ---------------------------------------------------------------------------------------------
 
+/// A table row as plain JSON (the way [`select`] answers).
+pub(crate) fn json_row<T: spacetimedb::Serialize>(row: T) -> Value {
+    serde_json::to_value(SerdeWrapper::new(row)).map(flatten).unwrap_or(Value::Null)
+}
+
 fn rows<T: spacetimedb::Serialize>(items: impl Iterator<Item = T>) -> Vec<Value> {
     items.filter_map(|r| serde_json::to_value(SerdeWrapper::new(r)).ok()).map(flatten).collect()
 }

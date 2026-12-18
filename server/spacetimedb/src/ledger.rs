@@ -73,7 +73,6 @@ pub fn insert_purchase(tx: &ReducerContext, mut p: Purchase) -> Purchase {
 /// shadow left in `archived_purchase` (`owner`: the hashed owner). Refuses (false, nothing
 /// changed) a row the worker has work for, a player owns or a subscription runs on. The Overview
 /// counters keep counting it.
-#[allow(dead_code)] // the archive job calls it (next commit)
 pub fn archive_remove(tx: &ReducerContext, id: &str, owner: String) -> bool {
     let Some(p) = tx.db.purchase().id().find(id.to_string()) else {
         return false;
@@ -786,7 +785,12 @@ const ACCESS_WAS_UNTIL: &str = "access_was_until";
 
 /// Applies an inactive store state (refund / revoke / expiry) to the ledger.
 pub fn record_inactive(tx: &TxContext, st: &StoreTx, details: &str) -> Option<String> {
-    let mut p = find_related(tx, st)?;
+    let Some(mut p) = find_related(tx, st) else {
+        if crate::archive::shadow(tx, &st.ledger_id()).is_some() {
+            crate::archive::late_event(tx, &st.ledger_id());
+        }
+        return None;
+    };
     let before = (p.billing_issue, p.auto_renew_off, p.grace_until_ms, p.paused_until_ms);
     // Why it ended: a failed renewal payment (billing retry, account hold) or auto-renew off.
     p.billing_issue = st.billing_issue;
@@ -1308,6 +1312,8 @@ pub fn process_pending(ctx: &mut ProcedureContext, _schedule: RetrySchedule) {
     // Refunds no store notification reported, every few hours per build.
     let sweeps = ctx.tx(crate::refund_sweep::due);
     crate::refund_sweep::run_due(ctx, sweeps, budget);
+    // Old closed rows to the archive's storage, a file per run while there are.
+    crate::archive::step(ctx, budget);
     crate::revenue::catch_up(ctx, &upkeep);
     // A rebuild of the derived tables goes on while this run has time.
     let mut steps = 0;
