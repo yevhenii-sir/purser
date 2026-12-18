@@ -278,6 +278,8 @@ export interface Stats extends Partial<Kept> {
   fx: { as_of: string | null; market_as_of: string | null; missing: string[]; overrides: Record<string, number> }
   /** The worker is recomputing the revenue aggregates: totals may be incomplete for a while. */
   rebuilding?: boolean
+  /** Days before this may have purchases in the archive: the ledger part of the report leaves them out. */
+  archived_before?: string
 }
 
 /** `admin_revenue_stats` with `{"summary": true}`: only the aggregates, no ledger scans. */
@@ -364,6 +366,7 @@ export const SECRET_NAMES: [string, string][] = [
   ["braze_rest_api_key", "Braze REST API key (users.track)"],
   ["onesignal_api_key", "OneSignal App API key"],
   ["s3_access_key", "S3 export: ACCESS_KEY_ID:SECRET_ACCESS_KEY"],
+  ["archive_s3_access_key", "Archive of old purchases: ACCESS_KEY_ID:SECRET_ACCESS_KEY (scope default; set it on the Server page)"],
   ["alert_telegram_bot_token", "Alerts: Telegram bot token (scope alert-<channel id>; set it on the Alerts page)"],
   ["alert_slack_webhook_url", "Alerts: Slack incoming webhook URL (scope alert-<channel id>; set it on the Alerts page)"],
   ["alert_discord_webhook_url", "Alerts: Discord webhook URL (scope alert-<channel id>; set it on the Alerts page)"],

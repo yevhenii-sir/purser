@@ -279,6 +279,8 @@ pub fn profile(tx: &TxContext, user_id: &str, only: Option<&BTreeSet<String>>) -
 
     json!({
         "user_id": user_id,
+        // How the archive names the player (docs/archive.md: finding a player's archived purchases).
+        "archive_id": purser_core::support::erased_user_id(user_id),
         "server_time_ms": tx_now_micros(tx) / 1000,
         "builds": builds,
         "summary": spending,

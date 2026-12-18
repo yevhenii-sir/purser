@@ -52,6 +52,8 @@ interface WalletTx { game_key: string; currency: string; delta: number; balance_
 
 interface Profile {
   user_id: string
+  /** How the archive of old purchases names the player (docs/archive.md). */
+  archive_id?: string
   server_time_ms: number
   builds: { app_id: string; platform?: string; game_key?: string; account?: string; deleted?: boolean }[]
   summary: {
@@ -335,6 +337,12 @@ export function PlayerPage({ userId, go }: PageProps & { userId: string }) {
             <h1 className="min-w-0 font-mono text-lg font-semibold break-all">{data.user_id}</h1>
             <CopyButton value={data.user_id} label="Copy user_id" />
           </div>
+          {data.archive_id && (
+            <div className="flex min-w-0 items-center gap-1 text-xs text-muted-foreground" title="Archived purchases name the player by this id">
+              archive id <span className="font-mono break-all">{data.archive_id}</span>
+              <CopyButton value={data.archive_id} label="Copy archive id" />
+            </div>
+          )}
           <div className="flex flex-wrap gap-1.5">
             {data.builds.length ? data.builds.map((b) => (
               <Badge key={b.app_id} variant="secondary" className={b.deleted ? "" : "cursor-pointer"}

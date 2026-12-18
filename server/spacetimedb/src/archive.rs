@@ -190,13 +190,7 @@ pub fn prepare(tx: &ReducerContext) -> Option<Batch> {
     if !settings.enabled || s.config_error || s.retry_at_micros > now || crate::moving::holds(tx) {
         return None;
     }
-    let secret = tx
-        .db
-        .credential()
-        .key()
-        .find(crate::config::credential_key(crate::config::DEFAULT_SCOPE, crate::config::secret_name::ARCHIVE_S3_ACCESS_KEY))
-        .map(|c| c.value)
-        .unwrap_or_default();
+    let secret = archive_secret(tx);
     let cutoff = now - settings.after_days * purser_core::time::MICROS_PER_DAY;
     let read = crate::scan::first_rows(s.cursor_micros, cutoff - 1, BATCH, FIRST_WINDOW_MICROS, |lo, hi| {
         let hi = hi.min(cutoff - 1);
@@ -377,4 +371,49 @@ fn delete_order(tx: &ReducerContext, table: &str, key: &str) {
         }
         _ => {}
     }
+}
+
+/// The archive's storage takes a file: puts `{prefix}/test/{now_ms}.jsonl` with one line and
+/// answers `{"ok": true, "status"}` or `{"error"}` with the storage's answer.
+#[spacetimedb::procedure]
+pub fn admin_archive_test(ctx: &mut spacetimedb::ProcedureContext) -> String {
+    use crate::ctx::Ctx;
+    let prepared = ctx.tx(|tx| -> Result<(purser_core::archive::Settings, String), String> {
+        crate::access::require(tx, purser_core::roles::Cap::Configure)?;
+        let s = state(tx);
+        let settings = purser_core::archive::Settings::parse(&s.settings_json)
+            .map_err(|_| "[ERR_BAD_ARCHIVE] save the archive's settings first".to_string())?;
+        Ok((settings, archive_secret(tx)))
+    });
+    let (settings, secret) = match prepared {
+        Ok(p) => p,
+        Err(e) => return serde_json::json!({ "error": e }).to_string(),
+    };
+    let now_ms = ctx.now_micros() / 1000;
+    let prefix = settings.prefix.trim_matches('/');
+    let key = if prefix.is_empty() { format!("test/{now_ms}.jsonl") } else { format!("{prefix}/test/{now_ms}.jsonl") };
+    let batch = Batch {
+        key,
+        body: "{\"test\":true}\n".into(),
+        settings,
+        secret,
+        rows: Vec::new(),
+        orders: Vec::new(),
+        next_cursor: 0,
+        cutoff_day: 0,
+    };
+    match upload(ctx, &batch) {
+        Ok(status) => serde_json::json!({ "ok": true, "status": status, "key": batch.key }).to_string(),
+        Err(e) => serde_json::json!({ "error": format!("[ERR_ARCHIVE_UPLOAD] {e}") }).to_string(),
+    }
+}
+
+/// The archive's key (`archive_s3_access_key`, `default` scope); empty when not set.
+fn archive_secret(tx: &ReducerContext) -> String {
+    tx.db
+        .credential()
+        .key()
+        .find(crate::config::credential_key(crate::config::DEFAULT_SCOPE, crate::config::secret_name::ARCHIVE_S3_ACCESS_KEY))
+        .map(|c| c.value)
+        .unwrap_or_default()
 }

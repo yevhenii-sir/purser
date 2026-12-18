@@ -36,7 +36,13 @@ const SUBSCRIPTION_VIEWS: [string, string][] = [
   ["price_consent", "Price increase not accepted"],
 ]
 
-type Page = { rows: Purchase[]; more: boolean; next: { until_micros: number; before_id: string } | null }
+type Page = {
+  rows: Purchase[]
+  more: boolean
+  next: { until_micros: number; before_id: string } | null
+  /** Purchases unchanged before this day may be in the archive (Server → Archive). */
+  archived_before?: string
+}
 
 const CSV_COLUMNS: (keyof Purchase | string)[] = [
   "id", "app_id", "store", "product_id", "kind", "user_id", "status", "reason", "environment", "price_micros", "currency", "country",
@@ -184,6 +190,9 @@ export function PurchasesPage({ go, appIds, embedded }: PageProps & { appIds?: s
         {embedded && <div className="ms-auto flex flex-wrap gap-2">{actions}</div>}
       </div>
       <Section>
+        {data?.archived_before && (
+          <p className="mb-3 text-xs text-muted-foreground">Closed purchases last changed before {data.archived_before} may be in the archive (Server → Archive), not in this list.</p>
+        )}
         {error ? <ErrorBox error={error} /> : loading || !data ? <Loading rows={6} /> : (
           <RichTable
             rows={rows}

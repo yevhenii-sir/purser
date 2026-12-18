@@ -110,6 +110,7 @@ interface Rules {
   no_purchases: boolean
   no_purchases_hours: number
   no_purchases_min_daily: number
+  archive_failing: boolean
   digest: boolean
   digest_hour: number
   window_hours: number
@@ -137,6 +138,7 @@ const DEFAULT_RULES: Rules = {
   no_purchases: true,
   no_purchases_hours: 24,
   no_purchases_min_daily: 5,
+  archive_failing: true,
   digest: false,
   digest_hour: 8,
   window_hours: 6,
@@ -255,6 +257,7 @@ const RULES: { key: keyof Rules; title: string; description: string; thresholds?
       { key: "no_purchases_min_daily", label: "Min a day", min: 1, max: 1_000_000 },
     ],
   },
+  { key: "archive_failing", title: "Archive uploads fail", description: "The archive's storage refused the key, the bucket or the upload (Server page, Archive). Old purchases stay in the database until it works again." },
   {
     key: "digest",
     title: "Daily summary",

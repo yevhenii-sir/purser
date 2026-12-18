@@ -54,6 +54,11 @@ fn exposition(tx: &ReducerContext) -> String {
     e.gauge("purser_queue_drainers", "Queue drainers at work.", &[], crate::drain::busy_lanes(tx, now) as f64);
     e.gauge("purser_integration_outbox", "Integration events waiting to be sent.", &[], tx.db.integration_outbox().count() as f64);
     e.gauge("purser_integration_dead", "Integration events an integration did not take (kept 30 days).", &[], tx.db.integration_dead().count() as f64);
+    let archive = crate::archive::state(tx);
+    e.gauge("purser_archived_purchases_total", "Ledger rows moved to the archive's storage.", &[], archive.archived as f64);
+    if archive.last_ok_micros > 0 {
+        e.gauge("purser_archive_last_ok_timestamp_seconds", "When the archive last stored a file (Unix time).", &[], (archive.last_ok_micros / 1_000_000) as f64);
+    }
     e.gauge("purser_alerts_active", "Alert problems reported and not resolved.", &[], tx.db.alert_state().iter().filter(|s| s.active).count() as f64);
 
     for c in tx.db.purchase_count().iter() {

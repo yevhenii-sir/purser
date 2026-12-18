@@ -1,6 +1,6 @@
 import { useCallback, useMemo, useState } from "react"
 import { Bar, BarChart, CartesianGrid, Line, LineChart, ReferenceLine, XAxis, YAxis } from "recharts"
-import { DownloadIcon, InfoIcon, PercentIcon, PlusIcon, RefreshCwIcon, RotateCcwIcon, SearchIcon, TriangleAlertIcon, XIcon } from "lucide-react"
+import { ArchiveIcon, DownloadIcon, InfoIcon, PercentIcon, PlusIcon, RefreshCwIcon, RotateCcwIcon, SearchIcon, TriangleAlertIcon, XIcon } from "lucide-react"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import { Button } from "@/components/ui/button"
 import { ChartContainer, ChartTooltip, ChartTooltipContent, type ChartConfig } from "@/components/ui/chart"
@@ -237,6 +237,16 @@ export function RevenuePage({ fixedGame, embedded, go }: PageProps & { fixedGame
               <RotateCcwIcon />
               <AlertTitle>Revenue totals are being rebuilt</AlertTitle>
               <AlertDescription>The worker recomputes them from the purchase ledger in the background; numbers may be incomplete until it finishes.</AlertDescription>
+            </Alert>
+          )}
+          {r.archived_before && r.from < r.archived_before && (
+            <Alert>
+              <ArchiveIcon />
+              <AlertTitle>Part of this period is archived</AlertTitle>
+              <AlertDescription>
+                Totals are kept, but purchases before {r.archived_before} are in the archive (Server → Archive): payers, cohorts,
+                LTV and the other figures read from purchases leave them out.
+              </AlertDescription>
             </Alert>
           )}
           {r.fx.missing.length > 0 && (

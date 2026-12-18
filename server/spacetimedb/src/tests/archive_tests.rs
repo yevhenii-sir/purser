@@ -507,3 +507,75 @@ fn reports_read_from_the_ledger_name_the_archive_boundary() {
     assert_eq!(list(&w)["archived_before"], day);
     assert_eq!(super::revenue_tests::stats(&w, json!({ "summary": true }))["archived_before"], day);
 }
+
+// ---------------------------------------------------------------------
+// Admin page, metrics
+// ---------------------------------------------------------------------
+
+fn archive_test(w: &World) -> Value {
+    serde_json::from_str(&crate::archive::admin_archive_test(&mut w.ctx())).unwrap()
+}
+
+#[test]
+fn archive_test_writes_a_test_object() {
+    let w = World::new();
+    enable_archive(&w, 400);
+    bucket_answers(&w, 200, "");
+    let ok = archive_test(&w);
+    assert_eq!(ok["ok"], true, "{ok}");
+    let put = uploads(&w);
+    assert_eq!(put.len(), 1);
+    assert!(put[0].contains("/purser-archive/ledger/test/"), "{}", put[0]);
+
+    bucket_answers(&w, 403, "<Error><Code>AccessDenied</Code></Error>");
+    let refused = archive_test(&w);
+    let e = refused["error"].as_str().unwrap_or("");
+    assert!(e.contains("403") && e.contains("AccessDenied"), "{refused}");
+
+    w.as_admin(false);
+    w.write(|tx| {
+        let mut a = tx.db.admin().identity().find(Identity::ZERO).unwrap();
+        a.role = "viewer".into();
+        tx.db.admin().identity().update(a);
+    });
+    assert!(archive_test(&w)["error"].as_str().unwrap_or("").contains("ERR_"), "admins who configure only");
+}
+
+#[test]
+fn an_archive_test_without_settings_says_so() {
+    let w = World::new();
+    w.as_admin(true);
+    assert!(archive_test(&w)["error"].as_str().unwrap_or("").contains("ERR_BAD_ARCHIVE"));
+}
+
+#[test]
+fn metrics_report_the_archive() {
+    let w = World::new();
+    w.verify("player-1", "gems");
+    enable_archive(&w, 400);
+    bucket_answers(&w, 200, "");
+    w.advance_clock(500 * DAY_SECS);
+    archive_step(&w);
+    w.set_secret(crate::config::secret_name::METRICS_TOKEN, "scrape-me-0123456789");
+    let (_, text) = crate::metrics::render(&mut w.ctx(), "Bearer scrape-me-0123456789");
+    assert!(text.contains("purser_archived_purchases_total 1"), "{text}");
+    assert!(text.contains("purser_archive_last_ok_timestamp_seconds "), "{text}");
+}
+
+#[test]
+fn an_admin_reads_the_archive_state() {
+    let w = World::new();
+    enable_archive(&w, 400);
+    let q: crate::access::SelectQuery = serde_json::from_value(json!({ "table": "archive_state" })).unwrap();
+    let rows = w.read(|tx| crate::access::select(tx, &q)).unwrap();
+    assert_eq!(rows.len(), 1);
+    assert!(rows[0]["settings_json"].as_str().unwrap().contains("purser-archive"));
+}
+
+#[test]
+fn the_player_page_shows_the_archive_id() {
+    let w = World::new();
+    w.as_admin(true);
+    let p = super::players_tests::profile(&w, "player-1");
+    assert_eq!(p["archive_id"], purser_core::support::erased_user_id("player-1"));
+}

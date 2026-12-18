@@ -17,6 +17,7 @@ import { isFileSecret } from "@/lib/secrets"
 import { buildLabel } from "@/lib/stores"
 import { SECRET_NAMES } from "@/lib/types"
 import { MovingSection } from "@/components/moving"
+import { ArchiveSection } from "@/components/archive"
 
 export function ServerPage() {
   return (
@@ -28,6 +29,7 @@ export function ServerPage() {
         <WorkerSection />
         <AnalyticsSection />
         <MetricsSection />
+        <ArchiveSection />
       </div>
       <MovingSection />
       <RawSecrets />
