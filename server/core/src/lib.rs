@@ -1,6 +1,7 @@
 //! Engine- and game-agnostic billing logic used by the `purser` SpacetimeDB module.
 
 pub mod alerts;
+pub mod archive;
 pub mod amazon;
 pub mod apple;
 pub mod audience;
