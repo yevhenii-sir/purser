@@ -102,11 +102,17 @@ def stop_server(proc):
 
 
 def needs_migration(answer):
-    """(needed, text): whether the new module needs a migration over the database, and the plan."""
+    """(needed, text): whether a migration has to be generated for the new module over the database
+    (it does not publish in place), and the plan. A module that already carries the matching
+    migration needs none; an answer that is neither is an error."""
     code, text = publish_check.verdict(answer)
-    if code == 0 and "with the module's migration" not in text:
+    if code == 0:
+        if "with the module's migration" in text:
+            text += "\n\nThe module already carries the migration from this schema: nothing to generate."
         return False, text
-    return True, text
+    if code == 2:
+        return True, text
+    raise RuntimeError(text)
 
 
 def generate(server, db, new_wasm, config_path=None):
@@ -160,7 +166,7 @@ def from_release(tag, new_wasm):
             needed, text = needs_migration(publish_check.plan(base, BASE_DB, tok, f.read()))
         print(text)
         if not needed:
-            print(f"\nNo migration needed: the module migrates in place from {tag}.")
+            print(f"\nNo new migration needed: the module publishes in place over {tag}.")
             return 0
         # The CLI takes the throwaway identity from a config of its own, not your `spacetime login`.
         config = os.path.join(work, "cli.toml")
@@ -184,7 +190,7 @@ def from_database(target, new_wasm):
         needed, text = needs_migration(publish_check.plan(base, db, stdb.token_raw(), f.read()))
     print(text)
     if not needed:
-        print(f"\nNo migration needed: the module migrates in place over {db}.")
+        print(f"\nNo new migration needed: the module publishes in place over {db}.")
         return 0
     report(generate(server, db, new_wasm))
     print("\nThis migration matches your database only: remove it before the next release.")

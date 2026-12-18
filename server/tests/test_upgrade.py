@@ -140,6 +140,29 @@ class Upgrade(unittest.TestCase):
         self.assertEqual(s.published, ["v0.16.0"])
         self.assertIn("is on v0.15.0", s.text)
 
+    def test_a_publish_that_timed_out_reports_what_the_database_runs(self):
+        s = FakeServer("v0.15.0", ["v0.15.0", "v0.16.0", "v0.17.0"])
+        real = s.request
+
+        def timed_out(*a, **kw):
+            real(*a, **kw)  # the server went on and finished the update
+            raise stdb.StdbError("PUT: timed out")
+        s.request = timed_out
+        self.assertEqual(s.run(), 1)
+        self.assertIn("is on v0.16.0", s.text)
+        self.assertNotIn("is on v0.15.0", s.text)
+
+    def test_a_publish_error_with_no_healthz_says_the_state_is_unknown(self):
+        s = FakeServer("v0.15.0", ["v0.15.0", "v0.16.0"])
+
+        def failed(*a, **kw):
+            s.database_build = lambda base, db: (_ for _ in ()).throw(OSError("connection refused"))
+            raise stdb.StdbError("PUT: timed out")
+        s.request = failed
+        self.assertEqual(s.run(), 1)
+        self.assertIn("check /healthz", s.text)
+        self.assertNotIn("whole and running", s.text)
+
     def test_dry_run_publishes_nothing(self):
         s = FakeServer("v0.15.0", ["v0.15.0", "v0.16.0", "v0.17.0"])
         self.assertEqual(s.run(dry_run=True), 0)

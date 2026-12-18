@@ -86,19 +86,22 @@ jobs:
       - name: SpacetimeDB server
         run: docker run -d --name stdb -p 127.0.0.1:3000:3000 clockworklabs/spacetime:v2.19.0 start --listen-addr 0.0.0.0:3000
       # The latest release (sha256 checked): the end to end starts on it and publishes this module over
-      # it in place, as upgrade.py does. A repository without releases (a fork) starts on this module.
+      # it in place, as upgrade.py does. A repository without releases (a fork) starts on this module;
+      # any other failure (the API, the download, the checksum) fails the step: the release gate must
+      # not pass without the upgrade check.
       - name: Previous release
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
         run: |
-          python3 - <<'PY' || echo "No previous release: the end to end starts on this module."
+          python3 - <<'PY'
           import os, sys
           sys.path.insert(0, "server")
           import releases
           tags = releases.published(os.environ["REPO"])
           if not tags:
-              sys.exit(1)
+              print("No previous release: the end to end starts on this module.")
+              sys.exit(0)
           print("previous release:", tags[-1], releases.download(tags[-1], "prev", os.environ["REPO"]))
           PY
       - name: End to end

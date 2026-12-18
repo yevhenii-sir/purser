@@ -114,7 +114,16 @@ def run(base, db, tok, target=None, backup=True, dry_run=False, out=print, backu
             try:
                 publish(base, db, tok, wasm, answer["AutoMigrate"])
             except stdb.StdbError as e:
-                return stop(f"the publish failed: {e}")
+                # A timeout on our side may still have reached the server, which goes on with the
+                # update: say what the database runs now, not what it ran before.
+                out(f"Publishing {tag} failed: {e}")
+                try:
+                    now = releases.database_build(base, db)["build"]
+                except (OSError, ValueError) as err:
+                    out(f"Which release {db} runs is unknown ({err}): wait, check /healthz, then run the command again.")
+                    return 1
+                out(f"{db} is on {now}. If the publish timed out, wait a minute and check /healthz before running the command again.")
+                return 1
             try:
                 now = releases.database_build(base, db)["build"]
             except (OSError, ValueError) as e:

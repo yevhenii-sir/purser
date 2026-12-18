@@ -76,29 +76,32 @@ if ! printf '%s' "$DB" | grep -Eq '^[a-z0-9]+(-[a-z0-9]+)*$'; then
     exit 1
 fi
 
-PORT="$(env_value SPACETIMEDB_PORT)"
+# The port docker compose publishes: the environment first, then .env, as compose reads it.
+PORT="${SPACETIMEDB_PORT:-$(env_value SPACETIMEDB_PORT)}"
 PORT="${PORT:-3000}"
-HEALTHZ="http://127.0.0.1:$PORT/v1/database/$DB/route/healthz"
+DB_URL="http://127.0.0.1:$PORT/v1/database/$DB"
+HEALTHZ="$DB_URL/route/healthz"
 
 # Downloads a release's purser.wasm into module/ and checks its sha256 ("latest" for the latest).
+# Returns 1 when the file or its checksum cannot be fetched or verified: nothing stale is left to publish.
 download() {
+    rm -f module/purser.wasm module/purser.wasm.sha256
     if [ "$1" = "latest" ]; then
         base="https://github.com/$REPO/releases/latest/download"
     else
         base="https://github.com/$REPO/releases/download/$1"
     fi
     echo "Downloading $base/purser.wasm"
-    curl -fL --retry 3 -o module/purser.wasm "$base/purser.wasm"
-    if curl -fsL --retry 3 -o module/purser.wasm.sha256 "$base/purser.wasm.sha256"; then
-        if command -v sha256sum >/dev/null 2>&1; then
-            (cd module && sha256sum -c purser.wasm.sha256)
-        elif command -v shasum >/dev/null 2>&1; then
-            (cd module && shasum -a 256 -c purser.wasm.sha256)
-        else
-            echo "No sha256sum / shasum: checksum not verified" >&2
-        fi
+    curl -fL --retry 3 -o module/purser.wasm "$base/purser.wasm" || { echo "Download of $1 failed." >&2; rm -f module/purser.wasm; return 1; }
+    curl -fsL --retry 3 -o module/purser.wasm.sha256 "$base/purser.wasm.sha256" || { echo "No checksum file for $1." >&2; rm -f module/purser.wasm; return 1; }
+    if command -v sha256sum >/dev/null 2>&1; then
+        (cd module && sha256sum -c purser.wasm.sha256) || { rm -f module/purser.wasm; return 1; }
+    elif command -v shasum >/dev/null 2>&1; then
+        (cd module && shasum -a 256 -c purser.wasm.sha256) || { rm -f module/purser.wasm; return 1; }
     else
-        echo "No checksum file in the release: checksum not verified" >&2
+        echo "No sha256sum / shasum to check the download." >&2
+        rm -f module/purser.wasm
+        return 1
     fi
 }
 
@@ -114,10 +117,21 @@ publish() {
 }
 
 # The release the database runs: /healthz "build" (a tag or "dev"), "v<version>" for releases
-# before "build" existed, empty when the database does not exist yet.
+# before "build" existed, "new" when the server says there is no such database. Returns 1 (with
+# the reason) when the server does not answer or the database gives no report: never "new".
 database_build() {
-    report="$(curl -fsS "$HEALTHZ" 2>/dev/null || curl -sS "$HEALTHZ" 2>/dev/null || true)"
-    case "$report" in *'"version"'*) ;; *) return 0 ;; esac
+    code="$(curl -s -o /dev/null -w '%{http_code}' "$DB_URL" || true)"
+    case "$code" in
+        404) printf 'new'; return 0 ;;
+        200) ;;
+        *) echo "SpacetimeDB on 127.0.0.1:$PORT gave no answer about '$DB' (HTTP ${code:-none}): is SPACETIMEDB_PORT right?" >&2; return 1 ;;
+    esac
+    # A stopped worker answers 503 with the same report.
+    report="$(curl -sS "$HEALTHZ" 2>/dev/null || true)"
+    case "$report" in
+        *'"version"'*) ;;
+        *) echo "'$DB' gave no /healthz report: is it a Purser database?" >&2; return 1 ;;
+    esac
     build="$(printf '%s' "$report" | sed -n 's/.*"build"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p')"
     if [ -z "$build" ]; then
         build="v$(printf '%s' "$report" | sed -n 's/.*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p')"
@@ -144,28 +158,30 @@ mkdir -p module
 docker compose up -d --wait spacetimedb
 
 CURRENT=""
-[ -n "$WASM" ] || CURRENT="$(database_build)"
+if [ -z "$WASM" ]; then
+    CURRENT="$(database_build)" || exit 1
+fi
 
 if [ -n "$WASM" ]; then
     cp "$WASM" module/purser.wasm
     rm -f module/purser.wasm.sha256
     echo "Using $WASM"
     publish
-elif [ -z "$CURRENT" ]; then
+elif [ "$CURRENT" = "new" ]; then
     # A new database: the release asked for, as is.
-    download "$RELEASE"
+    download "$RELEASE" || exit 1
     publish
 else
-    TAGS="$(published)"
-    [ -n "$TAGS" ] || { echo "Could not list the releases of $REPO." >&2; exit 1; }
-    TARGET="$RELEASE"
-    [ "$TARGET" = "latest" ] && TARGET="$(printf '%s\n' "$TAGS" | tail -n 1)"
-    printf '%s\n' "$TAGS" | grep -qx "$TARGET" || { echo "$TARGET is not a published release of $REPO." >&2; exit 1; }
     if [ "$CURRENT" = "dev" ]; then
         echo "'$DB' runs a build that is not a release (build: dev): publish a module with --wasm," >&2
         echo "or give it a temporary migration: python tools/migration.py generate --db <server>/$DB" >&2
         exit 2
     fi
+    TAGS="$(published)"
+    [ -n "$TAGS" ] || { echo "Could not list the releases of $REPO." >&2; exit 1; }
+    TARGET="$RELEASE"
+    [ "$TARGET" = "latest" ] && TARGET="$(printf '%s\n' "$TAGS" | tail -n 1)"
+    printf '%s\n' "$TAGS" | grep -qx "$TARGET" || { echo "$TARGET is not a published release of $REPO." >&2; exit 1; }
     if version_lt "$CURRENT" "v$CHAIN_START"; then
         echo "'$DB' runs $CURRENT, older than v$CHAIN_START, where in-place upgrades start." >&2
         echo "Back up, publish with --delete-data, restore: see docs/self-hosting.md (backup.py)." >&2
@@ -186,7 +202,7 @@ else
             echo "Stopped before $t: '$DB' is on $CURRENT (whole and running). Run ./publish.sh again to continue." >&2
             exit 1
         fi
-        now="$(database_build)"
+        now="$(database_build)" || now="unknown"
         if [ "$now" != "$t" ]; then
             echo "After publishing $t, '$DB' reports build '$now'. Stopped: run ./publish.sh again to continue." >&2
             exit 1
