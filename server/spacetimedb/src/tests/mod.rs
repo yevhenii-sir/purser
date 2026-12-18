@@ -9,7 +9,7 @@ use crate::{
     RetrySchedule,
 };
 use purser_core::model::{kind, status};
-use spacetimedb::test_utils::{TestAuth, TestContext};
+use spacetimedb::test_utils::{TestAuth, TestContext, TestContextTemplate};
 use spacetimedb::{Identity, ProcedureContext, ScheduleAt, Table, TimeDuration, Timestamp};
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -124,6 +124,56 @@ impl Fake {
     }
 }
 
+/// The world every test starts from: one Google build with two products, its secrets and a cached
+/// Google token, at `NOW_MICROS`. Seeded once; each `World::new` forks it.
+static TEMPLATE: std::sync::LazyLock<TestContextTemplate> = std::sync::LazyLock::new(|| {
+    let test = TestContext::new().expect("module definition");
+    test.clock.set(Timestamp::from_micros_since_unix_epoch(NOW_MICROS));
+    test.with_reducer_tx(TestAuth::internal(), |tx| {
+        tx.db.game_app().insert(GameApp {
+            app_id: APP.into(),
+            store_app_id: PACKAGE.into(),
+            platform: purser_core::registry::platform::ANDROID.into(),
+            game_key: "game".into(),
+            account: config::DEFAULT_SCOPE.into(),
+            delivery: "spacetimedb".into(),
+            spacetime_url: "https://maincloud.spacetimedb.com".into(),
+            spacetime_db: "game-db".into(),
+            grant_reducer: "billing_grant".into(),
+            revoke_reducer: "billing_revoke".into(),
+            webhook_url: String::new(),
+            allow_sandbox: false,
+            enabled: true,
+            client_consumes: false,
+            store: purser_core::model::store::GOOGLE.into(),
+            apple_refund_mode: String::new(),
+            sns_topic_arn: String::new(),
+            client_auth: "open".into(),
+        });
+        for (id, k) in [("gems", kind::CONSUMABLE), ("no_ads", kind::NON_CONSUMABLE)] {
+            tx.db.product().insert(Product::new(APP, id, k));
+        }
+        for (name, value) in [
+            (secret_name::GOOGLE_SERVICE_ACCOUNT_JSON, SA_JSON),
+            (secret_name::SPACETIME_TOKEN, "stdb-token"),
+        ] {
+            tx.db.credential().insert(Credential {
+                key: config::credential_key(config::DEFAULT_SCOPE, name),
+                value: value.into(),
+            });
+        }
+        // The OAuth exchange needs a real service account key: start with a valid cached token.
+        tx.db.access_token_cache().insert(AccessTokenCache {
+            key: "google/default".into(),
+            token: "google-access-token".into(),
+            expires_at_micros: NOW_MICROS + 3_600_000_000,
+        });
+        Ok::<(), ()>(())
+    })
+    .unwrap();
+    test.template().expect("template of the seeded world")
+});
+
 struct World {
     test: TestContext,
     fake: Rc<RefCell<Fake>>,
@@ -131,8 +181,7 @@ struct World {
 
 impl World {
     fn new() -> Self {
-        let test = TestContext::new().expect("module definition");
-        test.clock.set(Timestamp::from_micros_since_unix_epoch(NOW_MICROS));
+        let test = TEMPLATE.fork().expect("fork the seeded world");
         let fake = Fake {
             calls: Vec::new(),
             purchase_state: 0,
@@ -144,52 +193,7 @@ impl World {
             call_secs: 0,
             timeouts: Vec::new(),
         };
-        let world = World { test, fake: Rc::new(RefCell::new(fake)) };
-        world.seed();
-        world
-    }
-
-    fn seed(&self) {
-        self.write(|tx| {
-            tx.db.game_app().insert(GameApp {
-                app_id: APP.into(),
-                store_app_id: PACKAGE.into(),
-                platform: purser_core::registry::platform::ANDROID.into(),
-                game_key: "game".into(),
-                account: config::DEFAULT_SCOPE.into(),
-                delivery: "spacetimedb".into(),
-                spacetime_url: "https://maincloud.spacetimedb.com".into(),
-                spacetime_db: "game-db".into(),
-                grant_reducer: "billing_grant".into(),
-                revoke_reducer: "billing_revoke".into(),
-                webhook_url: String::new(),
-                allow_sandbox: false,
-                enabled: true,
-                client_consumes: false,
-                store: purser_core::model::store::GOOGLE.into(),
-                apple_refund_mode: String::new(),
-                sns_topic_arn: String::new(),
-                client_auth: "open".into(),
-            });
-            for (id, k) in [("gems", kind::CONSUMABLE), ("no_ads", kind::NON_CONSUMABLE)] {
-                tx.db.product().insert(Product::new(APP, id, k));
-            }
-            for (name, value) in [
-                (secret_name::GOOGLE_SERVICE_ACCOUNT_JSON, SA_JSON),
-                (secret_name::SPACETIME_TOKEN, "stdb-token"),
-            ] {
-                tx.db.credential().insert(Credential {
-                    key: config::credential_key(config::DEFAULT_SCOPE, name),
-                    value: value.into(),
-                });
-            }
-            // The OAuth exchange needs a real service account key: start with a valid cached token.
-            tx.db.access_token_cache().insert(AccessTokenCache {
-                key: "google/default".into(),
-                token: "google-access-token".into(),
-                expires_at_micros: NOW_MICROS + 3_600_000_000,
-            });
-        });
+        World { test, fake: Rc::new(RefCell::new(fake)) }
     }
 
     /// Context of one request or worker run, at the current test clock.
