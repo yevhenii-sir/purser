@@ -40,11 +40,13 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
-          latest=$(gh release list --exclude-drafts --exclude-pre-releases -L 1 --json tagName -q '.[0].tagName')
+          # The newest plain version among the releases (a tag like v1.0.0-rc1 is not one).
+          latest=$(gh release list --exclude-drafts --exclude-pre-releases -L 100 --json tagName -q '.[].tagName' | { grep -E '^v?[0-9]+\.[0-9]+\.[0-9]+$' || true; } | sort -V | tail -n 1)
           echo "latest=${latest:-none} tag=$GITHUB_REF_NAME"
           [ -z "$latest" ] && exit 0
+          if [ "${latest#v}" = "${GITHUB_REF_NAME#v}" ]; then echo "::notice::$GITHUB_REF_NAME is already released: a re-run"; exit 0; fi
           first=$(printf '%s\n%s\n' "${latest#v}" "${GITHUB_REF_NAME#v}" | sort -V | head -1)
-          [ "$first" = "${latest#v}" ] && [ "${latest#v}" != "${GITHUB_REF_NAME#v}" ] || { echo "::error::$GITHUB_REF_NAME is not newer than the latest release $latest: releases go out in order (docs/releases.md)"; exit 1; }
+          [ "$first" = "${latest#v}" ] || { echo "::error::$GITHUB_REF_NAME is not newer than the latest release $latest: releases go out in order (docs/releases.md)"; exit 1; }
       # The release's notes are its sections of both changelogs (docs/releases.md).
       - name: Release notes
         run: |

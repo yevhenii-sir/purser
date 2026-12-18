@@ -89,16 +89,25 @@ def start_server(port, log):
 
 
 def stop_server(proc):
-    if proc.poll() is not None:
-        return
+    """Stops the CLI and the server it started (its whole process group), even if the CLI already exited."""
     if os.name == "nt":
         subprocess.run(["taskkill", "/T", "/F", "/PID", str(proc.pid)], capture_output=True)
     else:
-        os.killpg(proc.pid, signal.SIGTERM)
+        _killpg(proc.pid, signal.SIGTERM)
     try:
         proc.wait(timeout=20)
     except subprocess.TimeoutExpired:
+        if os.name != "nt":
+            _killpg(proc.pid, signal.SIGKILL)
         proc.kill()
+        proc.wait(timeout=10)
+
+
+def _killpg(pgid, sig):
+    try:
+        os.killpg(pgid, sig)
+    except ProcessLookupError:
+        pass
 
 
 def needs_migration(answer):

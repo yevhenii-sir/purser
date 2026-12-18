@@ -37,9 +37,10 @@ def on_chain(build):
         return False
 
 
-def verdict(answer, build=""):
+def verdict(answer, build="", newer=()):
     """(exit code, text) for the server's answer; `build` is the release the database runs
-    (`dev`, a tag, or empty when unknown) and picks the advice when it does not publish in place."""
+    (`dev`, a tag, or empty when unknown) and picks the advice when it does not publish in place;
+    `newer` are the published releases after it (more than one: publish them in order instead)."""
     if "AutoMigrate" in answer:
         a = answer["AutoMigrate"]
         m = _MIGRATION.search(str(a.get("migrate_plan", "")))
@@ -51,6 +52,9 @@ def verdict(answer, build=""):
             lines.append("It disconnects connected clients (a column was added, for example): publish with --break-clients.")
         if a.get("major_version_upgrade"):
             lines.append("It upgrades the database to a new major SpacetimeDB version.")
+        if len(newer) > 1:
+            lines.append(f"But the database runs {build} and {len(newer)} releases came out since ({', '.join(newer)}): publish them")
+            lines.append("in order, so the migration of each runs:  python upgrade.py --database <db>")
         lines.append("")
         lines.append(str(a.get("migrate_plan", "")).rstrip() or "(no schema changes)")
         return 0, "\n".join(lines)
@@ -96,9 +100,16 @@ def main():
         sys.exit(f"pre_publish failed: {e}")
     try:
         build = releases.database_build(base, a.database)["build"]
-    except (OSError, ValueError):
+    except (OSError, ValueError, LookupError):
         build = ""
-    code, text = verdict(answer, build)
+    newer = []
+    if on_chain(build):
+        try:
+            tags = releases.published()
+            newer = [t for t in tags if releases.parse(t) > releases.parse(build)]
+        except (OSError, ValueError):
+            pass
+    code, text = verdict(answer, build, newer)
     # The plan draws with box characters a legacy console code page may not have.
     sys.stdout.reconfigure(errors="replace")
     print(f"Database build: {build or 'unknown'}")

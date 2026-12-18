@@ -125,7 +125,7 @@ jobs:
           db="purser-chain-$(date +%s)"
           tok=$(curl -sf -X POST $base/v1/identity | python3 -c "import json, sys; print(json.load(sys.stdin)['token'])")
           curl -sf -X PUT "$base/v1/database/$db" -H "Authorization: Bearer $tok" -H "Content-Type: application/wasm" --data-binary @chain/purser.wasm > /dev/null
-          (cd server && PURSER_TOKEN=$tok python3 upgrade.py --server $base --database "$db" --to "$2" --no-backup)
+          (cd server && PURSER_TOKEN=$tok python3 upgrade.py --server $base --database "$db" --to "$2" --no-backup --repo "$REPO")
           build=$(curl -s "$base/v1/database/$db/route/healthz" | python3 -c "import json, sys; print(json.load(sys.stdin).get('build'))")
           [ "$build" = "$2" ] || { echo "::error::after upgrade.py the database runs $build, not $2"; exit 1; }
           echo "ok: $1 -> $2 through upgrade.py"

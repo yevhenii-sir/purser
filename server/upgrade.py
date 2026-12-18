@@ -21,6 +21,7 @@ and changes nothing. The token must be the database owner's: `PURSER_TOKEN`, els
 """
 import argparse
 import datetime
+import http.client
 import os
 import subprocess
 import sys
@@ -51,11 +52,23 @@ def publish(base, db, tok, wasm, auto):
     return stdb.request("PUT", f"{base}/v1/database/{name}{query}", tok, wasm, "application/wasm", timeout=300)
 
 
-def run(base, db, tok, target=None, backup=True, dry_run=False, out=print, backup_dir=None):
-    """Upgrades `db` to `target` (default: the latest release). Returns the exit code (see the docstring)."""
-    current = releases.database_build(base, db)["build"]
-    if current == "dev":
-        out(f"{db} runs a build that is not a release (build: dev): no release's migration matches it.")
+def _is_release(build):
+    try:
+        releases.parse(build)
+        return True
+    except ValueError:
+        return False
+
+
+def run(base, db, tok, target=None, backup=True, dry_run=False, out=print, backup_dir=None, repo=releases.REPO):
+    """Upgrades `db` to `target` (default: the latest release of `repo`). Returns the exit code (see the docstring)."""
+    try:
+        current = releases.database_build(base, db)["build"]
+    except LookupError as e:
+        out(f"Refused: {e}.")
+        return 2
+    if not _is_release(current):
+        out(f"{db} runs a build that is not a release (build: {current}): no release's migration matches it.")
         out("For a test database `main` is published to, generate a temporary migration:")
         out(f"    python tools/migration.py generate --db <server>/{db}")
         return 2
@@ -66,13 +79,14 @@ def run(base, db, tok, target=None, backup=True, dry_run=False, out=print, backu
         out(f"    spacetime publish --delete-data -b purser.wasm {db}")
         out(f"    python backup.py restore --database {db} --dir backups/<date>")
         return 2
-    tags = releases.published()
+    tags = releases.published(repo)
     if not tags:
-        out("No published releases found.")
+        out(f"No published releases found in {repo}.")
         return 2
-    target = target or tags[-1]
-    if target not in tags:
-        out(f"{target} is not a published release (latest: {tags[-1]}).")
+    wanted = target or tags[-1]
+    target = next((t for t in tags if _is_release(wanted) and releases.parse(t) == releases.parse(wanted)), None)
+    if target is None:
+        out(f"{wanted} is not a published release of {repo} (latest: {tags[-1]}).")
         return 2
     steps = releases.path(current, target, tags)
     if not steps:
@@ -83,7 +97,7 @@ def run(base, db, tok, target=None, backup=True, dry_run=False, out=print, backu
     with tempfile.TemporaryDirectory(prefix="purser-upgrade-") as work:
         if dry_run:
             # Only the first step can be planned: the next ones depend on the database after it.
-            answer = publish_check.plan(base, db, tok, _read(releases.download(steps[0], os.path.join(work, steps[0]))))
+            answer = publish_check.plan(base, db, tok, _read(releases.download(steps[0], os.path.join(work, steps[0]), repo)))
             out(f"Plan of {steps[0]}:")
             out(publish_check.verdict(answer)[1])
             out("Dry run: nothing published. Every later step is checked the same way before it is published.")
@@ -100,8 +114,8 @@ def run(base, db, tok, target=None, backup=True, dry_run=False, out=print, backu
                 out(f"{db} is on {current} (whole and running). Run the command again to continue from there.")
                 return 1
             try:
-                wasm = _read(releases.download(tag, os.path.join(work, tag)))
-            except (ValueError, OSError) as e:
+                wasm = _read(releases.download(tag, os.path.join(work, tag), repo))
+            except (ValueError, OSError, http.client.HTTPException) as e:
                 return stop(f"download failed: {e}")
             try:
                 answer = publish_check.plan(base, db, tok, wasm)
@@ -151,13 +165,14 @@ def main():
     p.add_argument("--dry-run", action="store_true", help="print the steps and the first one's plan, publish nothing")
     p.add_argument("--no-backup", action="store_true", help="skip the backup before the first step")
     p.add_argument("--backup-dir", help="where the backup goes (default: backups/<UTC date>-<build>)")
+    p.add_argument("--repo", default=releases.REPO, help=f"the GitHub repository of the releases (default: {releases.REPO})")
     a = p.parse_args()
     base = stdb.server_url(a.server)
     # The plans draw with box characters a legacy console code page may not have.
     sys.stdout.reconfigure(errors="replace")
     try:
-        code = run(base, a.database, stdb.token(), a.to, backup=not a.no_backup, dry_run=a.dry_run, backup_dir=a.backup_dir)
-    except (stdb.StdbError, OSError, ValueError) as e:
+        code = run(base, a.database, stdb.token(), a.to, backup=not a.no_backup, dry_run=a.dry_run, backup_dir=a.backup_dir, repo=a.repo)
+    except (stdb.StdbError, OSError, ValueError, http.client.HTTPException) as e:
         sys.exit(f"upgrade failed: {e}")
     sys.exit(code)
 

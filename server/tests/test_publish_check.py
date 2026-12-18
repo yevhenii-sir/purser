@@ -49,6 +49,17 @@ class Verdict(unittest.TestCase):
         self.assertEqual(code, 2)
         self.assertIn("--delete-data", text)
 
+    def test_a_database_several_releases_behind_is_pointed_to_upgrade(self):
+        code, text = publish_check.verdict({"AutoMigrate": {"migrate_plan": "+ table x"}}, build="v0.15.0", newer=["v0.16.0", "v0.17.0"])
+        self.assertEqual(code, 0)
+        self.assertIn("upgrade.py", text)
+        self.assertIn("v0.16.0", text)
+
+    def test_one_release_behind_needs_no_warning(self):
+        code, text = publish_check.verdict({"AutoMigrate": {"migrate_plan": "+ table x"}}, build="v0.15.0", newer=["v0.16.0"])
+        self.assertEqual(code, 0)
+        self.assertNotIn("upgrade.py", text)
+
     def test_an_unknown_answer(self):
         self.assertEqual(publish_check.verdict({"Other": {}})[0], 1)
 

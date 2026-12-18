@@ -10,6 +10,7 @@ import json
 import os
 import re
 import urllib.error
+import urllib.parse
 import urllib.request
 
 REPO = "yevhenii-sir/purser"
@@ -29,30 +30,64 @@ def parse(tag):
     return tuple(int(x) for x in m.groups())
 
 
-def fetch(url, timeout=60):
-    """The body of a GET (raises urllib errors). `GH_TOKEN` / `GITHUB_TOKEN`, when set, goes to the
-    GitHub API only (its limit without a token is 60 calls an hour per address, which CI runners share)."""
+class SameHostAuthRedirect(urllib.request.HTTPRedirectHandler):
+    """Follows redirects, but drops the GitHub token when one leaves the host it was meant for."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        new = super().redirect_request(req, fp, code, msg, headers, newurl)
+        if new is not None and urllib.parse.urlsplit(new.full_url).hostname != urllib.parse.urlsplit(req.full_url).hostname:
+            new.remove_header("Authorization")
+        return new
+
+
+OPENER = urllib.request.build_opener(SameHostAuthRedirect)
+
+
+def _open(url, timeout):
     headers = {"User-Agent": USER_AGENT, "Accept": "application/json, */*"}
     gh = os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN")
     if gh and url.startswith("https://api.github.com/"):
         headers["Authorization"] = f"Bearer {gh}"
-    req = urllib.request.Request(url, headers=headers)
-    with urllib.request.urlopen(req, timeout=timeout) as res:
+    return OPENER.open(urllib.request.Request(url, headers=headers), timeout=timeout)
+
+
+def fetch(url, timeout=60):
+    """The body of a GET (raises urllib errors). `GH_TOKEN` / `GITHUB_TOKEN`, when set, goes to the
+    GitHub API only (its limit without a token is 60 calls an hour per address, which CI runners share),
+    and not on through a redirect to another host."""
+    with _open(url, timeout) as res:
         return res.read()
 
 
+def fetch_page(url, timeout=60):
+    """(body, Link header) of a GET of a paged GitHub API list."""
+    with _open(url, timeout) as res:
+        return res.read(), res.headers.get("Link", "") if getattr(res, "headers", None) else ""
+
+
+def _next_page(link):
+    for part in link.split(","):
+        m = re.match(r'\s*<([^>]+)>\s*;\s*rel="next"', part)
+        if m:
+            return m.group(1)
+    return None
+
+
 def published(repo=REPO):
-    """Tags of the published releases (no drafts, no pre-releases), oldest first."""
-    answer = json.loads(fetch(f"https://api.github.com/repos/{repo}/releases?per_page=100"))
+    """Tags of the published releases (no drafts, no pre-releases), oldest first, every page of them."""
     tags = []
-    for r in answer:
-        if r.get("draft") or r.get("prerelease"):
-            continue
-        try:
-            parse(r["tag_name"])
-        except ValueError:
-            continue
-        tags.append(r["tag_name"])
+    url = f"https://api.github.com/repos/{repo}/releases?per_page=100"
+    while url:
+        body, link = fetch_page(url)
+        for r in json.loads(body):
+            if r.get("draft") or r.get("prerelease"):
+                continue
+            try:
+                parse(r["tag_name"])
+            except ValueError:
+                continue
+            tags.append(r["tag_name"])
+        url = _next_page(link)
     return sorted(tags, key=parse)
 
 
@@ -80,7 +115,8 @@ def download(tag, dest_dir, repo=REPO):
 
 
 def database_build(base, db):
-    """`{"version": ..., "build": ...}` of the module a database runs, from its `/healthz`: `build` is
+    """`{"version": ..., "build": ...}` of the module a database runs, from its `/healthz` (LookupError
+    when there is no such database or no report): `build` is
     the release tag the module was built for, `dev` for any other build. Releases before `build`
     existed (0.15.0 and older) report none: they are named `v<version>` (a `main` build of those days
     looks the same, and the `pre_publish` check before every step stops one that cannot move on)."""
@@ -88,9 +124,14 @@ def database_build(base, db):
     try:
         body = fetch(url)
     except urllib.error.HTTPError as e:
+        if e.code == 404:
+            raise LookupError(f"no database {db} at {base} (or it is not a Purser database)")
         # A stopped worker answers 503 with the same report.
         body = e.read()
-    report = json.loads(body)
+    try:
+        report = json.loads(body)
+    except ValueError:
+        raise LookupError(f"{db} at {base} answers /healthz without a report: is it a Purser database?")
     version = str(report.get("version", ""))
     build = report.get("build")
     if build is None:

@@ -179,9 +179,14 @@ else
     fi
     TAGS="$(published)"
     [ -n "$TAGS" ] || { echo "Could not list the releases of $REPO." >&2; exit 1; }
-    TARGET="$RELEASE"
-    [ "$TARGET" = "latest" ] && TARGET="$(printf '%s\n' "$TAGS" | tail -n 1)"
-    printf '%s\n' "$TAGS" | grep -qx "$TARGET" || { echo "$TARGET is not a published release of $REPO." >&2; exit 1; }
+    if [ "$RELEASE" = "latest" ]; then
+        TARGET="$(printf '%s\n' "$TAGS" | tail -n 1)"
+    else
+        # The tag as published, whether --release was given with its v or without.
+        TARGET=""
+        for t in $TAGS; do [ "${t#v}" = "${RELEASE#v}" ] && TARGET="$t"; done
+        [ -n "$TARGET" ] || { echo "$RELEASE is not a published release of $REPO." >&2; exit 1; }
+    fi
     if version_lt "$CURRENT" "v$CHAIN_START"; then
         echo "'$DB' runs $CURRENT, older than v$CHAIN_START, where in-place upgrades start." >&2
         echo "Back up, publish with --delete-data, restore: see docs/self-hosting.md (backup.py)." >&2

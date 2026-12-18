@@ -1,4 +1,5 @@
 """upgrade.py walks a database through every release after its own, in order, and stops safely."""
+import http.client
 import os
 import sys
 import unittest
@@ -22,20 +23,22 @@ class FakeServer:
         self.build = build
         self.tags = tags
         self.plans = plans or {}
-        self.bad_downloads = set(bad_downloads)
+        self.bad_downloads = bad_downloads if isinstance(bad_downloads, dict) else set(bad_downloads)
         self.published = []
         self.urls = []
         self.backups = []
         self.build_checks = 0
         self.out = []
+        self.repos = []
 
     def database_build(self, base, db):
         self.build_checks += 1
         return {"version": self.build.lstrip("v"), "build": self.build}
 
     def download(self, tag, dest_dir, repo=releases.REPO):
+        self.repos.append(repo)
         if tag in self.bad_downloads:
-            raise ValueError("sha256 mismatch")
+            raise self.bad_downloads[tag] if isinstance(self.bad_downloads, dict) else ValueError("sha256 mismatch")
         os.makedirs(dest_dir, exist_ok=True)
         path = os.path.join(dest_dir, "purser.wasm")
         with open(path, "wb") as f:
@@ -58,7 +61,7 @@ class FakeServer:
 
     def run(self, target=None, **kw):
         with mock.patch.object(releases, "database_build", self.database_build), \
-                mock.patch.object(releases, "published", lambda repo=releases.REPO: list(self.tags)), \
+                mock.patch.object(releases, "published", lambda repo=releases.REPO: self.repos.append(repo) or list(self.tags)), \
                 mock.patch.object(releases, "download", self.download), \
                 mock.patch.object(upgrade.publish_check, "plan", self.plan), \
                 mock.patch.object(stdb, "request", self.request), \
@@ -96,6 +99,34 @@ class Upgrade(unittest.TestCase):
         self.assertEqual(s.run("v0.17.5"), 2)
         self.assertEqual(s.published, [])
 
+    def test_the_target_may_omit_the_v(self):
+        s = FakeServer("v0.15.0", ["v0.15.0", "v0.16.0", "v0.17.0"])
+        self.assertEqual(s.run("0.16.0"), 0)
+        self.assertEqual(s.published, ["v0.16.0"])
+
+    def test_a_build_that_is_not_a_version_is_refused_like_dev(self):
+        s = FakeServer("fork-7", ["v0.15.0", "v0.16.0"])
+        self.assertEqual(s.run(), 2)
+        self.assertEqual(s.published, [])
+        self.assertIn("not a release", s.text)
+
+    def test_a_database_that_does_not_exist_is_refused(self):
+        s = FakeServer("v0.15.0", ["v0.15.0", "v0.16.0"])
+        s.database_build = lambda base, db: (_ for _ in ()).throw(LookupError("no database billing"))
+        self.assertEqual(s.run(), 2)
+        self.assertIn("no database billing", s.text)
+
+    def test_a_truncated_download_stops_the_chain(self):
+        s = FakeServer("v0.15.0", ["v0.15.0", "v0.16.0", "v0.17.0"], bad_downloads={"v0.17.0": http.client.IncompleteRead(b"")})
+        self.assertEqual(s.run(), 1)
+        self.assertEqual(s.published, ["v0.16.0"])
+        self.assertIn("is on v0.16.0", s.text)
+
+    def test_releases_come_from_the_repository_asked_for(self):
+        s = FakeServer("v0.15.0", ["v0.15.0", "v0.16.0"])
+        self.assertEqual(s.run(repo="someone/purser-fork"), 0)
+        self.assertEqual(set(s.repos), {"someone/purser-fork"})
+
     def test_walks_the_chain_in_order(self):
         s = FakeServer("v0.15.0", ["v0.14.0", "v0.15.0", "v0.16.0", "v0.17.0"])
         self.assertEqual(s.run(), 0)
@@ -116,7 +147,7 @@ class Upgrade(unittest.TestCase):
     def test_a_second_run_continues_where_the_first_stopped(self):
         s = FakeServer("v0.15.0", ["v0.15.0", "v0.16.0", "v0.17.0"], bad_downloads={"v0.17.0"})
         self.assertEqual(s.run(), 1)
-        s.bad_downloads.clear()
+        s.bad_downloads = set()
         self.assertEqual(s.run(), 0)
         self.assertEqual(s.published, ["v0.16.0", "v0.17.0"])
 
