@@ -107,7 +107,7 @@ games and apps. It is one **SpacetimeDB module** (Rust → wasm) plus a **Unity 
   alerts and `/metrics` (never by reports; the rebuild does not touch it). `analytics` = `off` is the
   mode for large games: keep anything that walks over all players or subscriptions out of it.
 
-## SpacetimeDB facts that bite (version 2.17.0, `features = ["unstable"]`)
+## SpacetimeDB facts that bite (version 2.19.0, `features = ["unstable"]`)
 
 - All tables are **private**. Only the database owner can read them with `/sql`, and owner-only DML
   (`INSERT INTO admin ...`) is how the first admin is added when `init` did not run (database created

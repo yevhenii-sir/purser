@@ -6,7 +6,7 @@ This is the server reference: tables, secrets, the HTTP API and admin calls. To 
 
 - Your database name goes into `spacetime.json` (copy `spacetime.example.json`) for `seed.py`, `bulk_setup.py`, `setup_google.py` and `mcp_server.py`; `backup.py`, `migrate.py` and `publish_check.py` take it as an argument. The scripts use the token of `spacetime login`, or `PURSER_TOKEN` when it is set.
 - `mcp_server.py` — an MCP server for Claude and other MCP clients; see [docs/mcp.md](../docs/mcp.md).
-- SpacetimeDB **2.17.0**, HTTP handlers (`features = ["unstable"]`, beta).
+- SpacetimeDB **2.19.0**, HTTP handlers (`features = ["unstable"]`, beta).
 - `core/` — pure logic without SpacetimeDB (JWT, parsing store responses and notifications, delivery contract), covered by tests.
 - `spacetimedb/` — the module: tables, admin reducers, HTTP routes, ledger and worker.
 

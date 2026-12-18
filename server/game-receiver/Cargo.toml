@@ -10,5 +10,5 @@ description = "Reference receiver of Purser's spacetimedb_idc delivery: what a g
 crate-type = ["cdylib"]
 
 [dependencies]
-spacetimedb = "=2.17.0"
+spacetimedb = "=2.19.0"
 log = "0.4"

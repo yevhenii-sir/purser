@@ -10,7 +10,7 @@
 
 ### Changed
 
-- SpacetimeDB 2.17.0 (was 2.16.3; publish to a 2.17.0+ server, the Docker image and CI use it; publishes in place). The server's Wasmtime 48 closes the host's open security advisories, and `spacetimedb_idc` delivery keeps up to 16 calls in flight to the game's database instead of one. The module's code does not change.
+- SpacetimeDB 2.19.0 (was 2.16.3; publish to a 2.19.0+ server, the Docker image and CI use it; publishes in place). The server's Wasmtime 48 closes the host's open security advisories, and `spacetimedb_idc` delivery keeps up to 16 calls in flight to the game's database instead of one. 2.19 brings custom migrations, which releases from this one on use to publish in place.
 
 ### Fixed
 
