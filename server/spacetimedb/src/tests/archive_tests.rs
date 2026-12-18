@@ -348,3 +348,59 @@ fn a_late_refund_of_an_archived_purchase_is_counted_not_applied() {
     assert_eq!(state(&w).late_events, 1);
     assert!(w.find_purchase().is_none());
 }
+
+// ---------------------------------------------------------------------
+// Subscription chains
+// ---------------------------------------------------------------------
+
+const MONTH_MICROS: i64 = 30 * DAY_SECS * 1_000_000;
+
+/// A subscription row of the chain `SUB-0`, created `at` (a trial or a paid period), as the
+/// ledger writes it.
+fn period(tx: &spacetimedb::ReducerContext, n: u32, at: i64, trial: bool, st: &str) -> Purchase {
+    let product = Product::new(APP, "vip", kind::SUBSCRIPTION);
+    let mut p = Purchase::new(store::GOOGLE, &format!("SUB-0..{n}"), APP, &product, "player-1", at);
+    p.original_transaction_id = "SUB-0".into();
+    p.trial = trial;
+    p.status = st.into();
+    p.was_granted = true;
+    p.next_attempt_at_micros = 0;
+    p.expires_at_ms = (at + MONTH_MICROS) / 1000;
+    p.updated_at_micros = at + MONTH_MICROS;
+    crate::ledger::insert_purchase(tx, p)
+}
+
+#[test]
+fn a_long_subscription_keeps_its_period_facts() {
+    let w = World::new();
+    let start = NOW_MICROS;
+    w.write(|tx| {
+        period(tx, 0, start, true, status::EXPIRED);
+        for n in 1..26 {
+            period(tx, n, start + 7 * DAY_SECS * 1_000_000 + (n as i64 - 1) * MONTH_MICROS, false, status::EXPIRED);
+        }
+    });
+    enable_archive(&w, 180);
+    bucket_answers(&w, 200, "");
+    w.advance_clock(26 * 30 * DAY_SECS);
+    for _ in 0..10 {
+        archive_step(&w);
+    }
+    let left: Vec<String> = w
+        .read(|tx| tx.db.purchase().original_transaction_id().filter("SUB-0").map(|p| p.transaction_id).collect());
+    let mut left = left;
+    left.sort();
+    assert!(left.contains(&"SUB-0..0".to_string()), "the trial (chain's first row) stays: {left:?}");
+    assert!(left.contains(&"SUB-0..1".to_string()), "the first paid row stays: {left:?}");
+    assert!(left.contains(&"SUB-0..25".to_string()), "the newest row stays: {left:?}");
+    assert!(!left.contains(&"SUB-0..5".to_string()), "old middle renewals leave: {left:?}");
+    assert!(state(&w).archived >= 15, "{}", state(&w).archived);
+
+    // The next renewal is counted as before: after the first paid year, no trial conversion.
+    let now = w.now_secs() * 1_000_000;
+    let mut p = None;
+    w.write(|tx| p = Some(period(tx, 26, now, false, status::COMPLETED)));
+    let p = p.unwrap();
+    assert!(p.after_first_year);
+    assert!(!p.trial_conversion);
+}
