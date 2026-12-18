@@ -615,7 +615,10 @@ fn chain_facts(tx: &ReducerContext, rows: &[Purchase]) -> HashMap<String, Period
 /// expiration, their transfers (the same rules as the live hooks).
 fn count_purchases(tx: &ReducerContext, rows: &[Purchase]) {
     let facts = chain_facts(tx, rows);
-    let mut b = Batch::default();
+    let mut batch = Batch::default();
+    // Days before the archive's boundary keep their aggregates: some of their rows are archived.
+    let boundary = crate::archive::state(tx).boundary_day;
+    let mut b = Counted { b: &mut batch, boundary };
     for p in rows {
         if not_a_sale(p) {
             continue;
@@ -642,16 +645,32 @@ fn count_purchases(tx: &ReducerContext, rows: &[Purchase]) {
             }
         }
     }
-    b.save(tx);
+    batch.save(tx);
+}
+
+/// A rebuild's batch that counts nothing before the archive's boundary.
+struct Counted<'a> {
+    b: &'a mut Batch,
+    boundary: i32,
+}
+
+impl Counted<'_> {
+    fn add(&mut self, p: &Purchase, day: i32, d: &Delta) {
+        if day >= self.boundary {
+            self.b.add(p, day, d);
+        }
+    }
 }
 
 /// Deletes a batch of old aggregates (of the rebuilt builds); the ledger is counted when none are left.
 fn clear_step(tx: &ReducerContext, apps: &[String]) {
     let today = today(tx);
+    // Days before the archive's boundary are kept (their rows are partly archived).
+    let boundary = crate::archive::state(tx).boundary_day;
     let batch = rebuild_clear_batch();
     // The oldest days first, in windows of days (a scan of the rest would read every row).
     let first = |read: &dyn Fn(i32, i32) -> Vec<String>, n: usize| -> Vec<String> {
-        let mut keys = crate::scan::first_days(i32::MIN, today, n, 30, read).rows;
+        let mut keys = crate::scan::first_days(boundary, today, n, 30, read).rows;
         keys.truncate(n);
         keys
     };
@@ -1454,6 +1473,7 @@ fn summary_of(tx: &ReducerContext, mut report: serde_json::Value, paywall_views:
     out.insert("paywall_views".into(), json!(paywall_views));
     out.insert("summary".into(), json!(true));
     out.insert("rebuilding".into(), json!(rebuilding(tx)));
+    crate::archive::note_boundary(tx, &mut out);
     serde_json::Value::Object(out)
 }
 
@@ -1684,6 +1704,9 @@ pub(crate) fn report_in(
     }
     report["rebuilding"] = json!(rebuilding(tx));
     report["analytics"] = json!(analytics_mode(tx));
+    if let Some(r) = report.as_object_mut() {
+        crate::archive::note_boundary(tx, r);
+    }
     Ok(report)
 }
 

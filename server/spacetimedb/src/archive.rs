@@ -121,6 +121,15 @@ pub fn admin_set_archive(ctx: &ReducerContext, settings_json: String) -> Result<
     Ok(())
 }
 
+/// `archived_before`: the first day whose ledger rows are all still here, in answers read from
+/// ledger rows (days before it may have rows in the archive). Nothing when nothing was archived.
+pub fn note_boundary(tx: &ReducerContext, out: &mut serde_json::Map<String, serde_json::Value>) {
+    let day = state(tx).boundary_day;
+    if day > 0 {
+        out.insert("archived_before".into(), serde_json::Value::String(purser_core::time::format_day(day)));
+    }
+}
+
 /// A store event about an archived purchase: counted, nothing applied.
 pub fn late_event(tx: &ReducerContext, id: &str) {
     log::info!("{id} is archived: the store's event is not applied");
@@ -145,6 +154,7 @@ pub struct Batch {
     orders: Vec<(&'static str, String)>,
     /// Where the next batch starts.
     next_cursor: i64,
+    /// The first day no archived row has an event on (the boundary once the file is stored).
     cutoff_day: i32,
 }
 
@@ -218,7 +228,7 @@ pub fn prepare(tx: &ReducerContext) -> Option<Batch> {
     let day = purser_core::time::day_of_micros(now);
     let key = purser_core::archive::object_key(&settings.prefix, day, now / 1000, (s.files % u32::MAX as u64) as u32);
     let body = lines.join("\n") + "\n";
-    Some(Batch { key, body, settings, secret, rows, orders, next_cursor, cutoff_day: purser_core::time::day_of_micros(cutoff) })
+    Some(Batch { key, body, settings, secret, rows, orders, next_cursor, cutoff_day: purser_core::time::day_of_micros(cutoff - 1) + 1 })
 }
 
 /// After the upload: the rows leave (2xx) or the next try waits.

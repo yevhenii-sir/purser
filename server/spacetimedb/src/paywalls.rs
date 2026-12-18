@@ -750,6 +750,10 @@ pub fn results(ctx: &mut impl Ctx, query_json: &str) -> Result<Value, String> {
             report["from"] = json!(format_day(from));
             report["to"] = json!(format_day(to));
         }
+        // Purchases are read from ledger rows: archived ones are not counted.
+        if let Some(r) = report.as_object_mut() {
+            crate::archive::note_boundary(tx, r);
+        }
         Ok(report)
     })
 }

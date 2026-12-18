@@ -301,7 +301,11 @@ pub fn admin_list_purchases(ctx: &mut ProcedureContext, query_json: String) -> S
         // Where the next page starts: rows at `until_micros` itself only before `before_id`.
         let more = next.is_some();
         let next = next.map(|(until_micros, before_id)| json!({ "until_micros": until_micros, "before_id": before_id }));
-        Ok::<_, String>(json!({ "rows": rows.iter().map(purchase_row).collect::<Vec<_>>(), "more": more, "next": next }))
+        let mut out = json!({ "rows": rows.iter().map(purchase_row).collect::<Vec<_>>(), "more": more, "next": next });
+        if let Some(o) = out.as_object_mut() {
+            crate::archive::note_boundary(tx, o);
+        }
+        Ok::<_, String>(out)
     });
     match result {
         Ok(v) => v.to_string(),

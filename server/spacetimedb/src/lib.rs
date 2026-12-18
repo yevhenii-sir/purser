@@ -1263,6 +1263,16 @@ pub fn admin_import_purchases(ctx: &ReducerContext, json: String) -> Result<(), 
             }
             known_apps.insert(r.app_id.clone());
         }
+        // History older than the archive's boundary would never be counted: the revenue rebuild
+        // keeps those days as they are.
+        let boundary = crate::archive::state(ctx).boundary_day;
+        if boundary > 0 && purser_core::time::day_of_micros(r.created_at_micros) < boundary {
+            return Err(format!(
+                "[ERR_BEFORE_ARCHIVE] row {} is dated before the archive's boundary {}: import history before enabling the archive",
+                r.id,
+                purser_core::time::format_day(boundary)
+            ));
+        }
         // Archived here already: processed, like a row that exists.
         if ctx.db.purchase().id().find(&r.id).is_some() || crate::archive::shadow(ctx, &r.id).is_some() {
             skipped += 1;

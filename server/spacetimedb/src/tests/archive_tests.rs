@@ -4,6 +4,7 @@ use super::*;
 use crate::archive::archived_purchase;
 use crate::ledger::purchase_count;
 use crate::purchase_log;
+use crate::archive::archive_state;
 
 /// Archives the ledger row `id` as the job does after a stored file: the row leaves, a shadow stays.
 fn archive_row(w: &World, id: &str) -> bool {
@@ -403,4 +404,106 @@ fn a_long_subscription_keeps_its_period_facts() {
     let p = p.unwrap();
     assert!(p.after_first_year);
     assert!(!p.trial_conversion);
+}
+
+// ---------------------------------------------------------------------
+// Revenue, imports and reports
+// ---------------------------------------------------------------------
+
+/// Sold consumables, one every 20 days over 600 days, one of them refunded later.
+fn sold_history(w: &World) {
+    w.write(|tx| {
+        let product = Product::new(APP, "gems", kind::CONSUMABLE);
+        for n in 0..30 {
+            let at = NOW_MICROS + n * 20 * DAY_SECS * 1_000_000;
+            let mut p = Purchase::new(store::GOOGLE, &format!("GPA.h{n}"), APP, &product, &format!("player-{n}"), at);
+            p.status = status::COMPLETED.into();
+            p.was_granted = true;
+            p.price_micros = 1_990_000;
+            p.currency = "USD".into();
+            p.next_attempt_at_micros = 0;
+            if n == 3 {
+                p.status = status::REVOKED.into();
+                p.updated_at_micros = at + 5 * DAY_SECS * 1_000_000;
+                crate::ledger::log_event(tx, &p.id, "counted_refund", "1990000 1");
+                let mut l = tx.db.purchase_log().purchase_id().filter(p.id.as_str()).next().unwrap();
+                l.at_micros = p.updated_at_micros;
+                tx.db.purchase_log().id().update(l);
+            }
+            crate::ledger::insert_purchase(tx, p);
+        }
+    });
+}
+
+#[test]
+fn the_rebuild_after_archiving_gives_the_same_numbers() {
+    use super::revenue_reports_tests::country_rows;
+    use super::revenue_rebuild_tests::rebuild_revenue;
+    use super::revenue_tests::revenue_rows;
+    let w = World::new();
+    sold_history(&w);
+    w.advance_clock(620 * DAY_SECS);
+    w.as_admin(true);
+    rebuild_revenue(&w);
+    let (daily, country) = (revenue_rows(&w), country_rows(&w));
+    assert!(daily.len() >= 30, "{daily:?}");
+
+    enable_archive(&w, 180);
+    bucket_answers(&w, 200, "");
+    for _ in 0..5 {
+        archive_step(&w);
+    }
+    assert!(state(&w).archived >= 20, "{}", state(&w).archived);
+    assert_eq!(revenue_rows(&w), daily, "archiving changes no aggregate");
+
+    w.as_admin(true);
+    rebuild_revenue(&w);
+    assert_eq!(revenue_rows(&w), daily, "the rebuild keeps the archived days and recounts the rest the same");
+    assert_eq!(country_rows(&w), country);
+}
+
+#[test]
+fn an_import_before_the_boundary_is_refused() {
+    let w = World::new();
+    w.write(|tx| {
+        let mut s = crate::archive::state(tx);
+        s.boundary_day = purser_core::time::day_of_micros(NOW_MICROS);
+        tx.db.archive_state().insert(s);
+    });
+    w.as_admin(true);
+    let row = |id: &str, created: i64| {
+        json!([{
+            "id": format!("google:{id}"), "store": "google", "app_id": APP, "product_id": "gems", "kind": "consumable",
+            "transaction_id": id, "original_transaction_id": id, "purchase_token": "t",
+            "user_id": "player-1", "status": "completed", "reason": "purchase", "store_action": "consume",
+            "expires_at_ms": 0, "environment": "production", "price_micros": 990000, "currency": "USD",
+            "app_instance_id": "", "was_granted": true, "attempts": 0, "next_attempt_at_micros": 0,
+            "last_error": "", "created_at_micros": created, "updated_at_micros": created,
+        }])
+        .to_string()
+    };
+    let import = |json: String| w.test.with_reducer_tx(TestAuth::internal(), |ctx| crate::admin_import_purchases(ctx, json.clone()));
+    let e = import(row("GPA.old", NOW_MICROS - 2 * DAY_SECS * 1_000_000)).unwrap_err();
+    assert!(e.contains("ERR_BEFORE_ARCHIVE"), "{e}");
+    assert_eq!(import(row("GPA.new", NOW_MICROS + 1_000_000)), Ok(()));
+    assert!(w.read(|tx| tx.db.purchase().id().find("google:GPA.new".to_string())).is_some());
+    assert!(w.read(|tx| tx.db.purchase().id().find("google:GPA.old".to_string())).is_none());
+}
+
+#[test]
+fn reports_read_from_the_ledger_name_the_archive_boundary() {
+    let w = World::new();
+    w.as_admin(true);
+    let list = |w: &World| -> Value {
+        serde_json::from_str(&crate::admin_views::admin_list_purchases(&mut w.ctx(), json!({ "app_ids": [APP] }).to_string())).unwrap()
+    };
+    assert!(list(&w).get("archived_before").is_none(), "no archive, no note");
+    w.write(|tx| {
+        let mut s = crate::archive::state(tx);
+        s.boundary_day = purser_core::time::day_of_micros(NOW_MICROS);
+        tx.db.archive_state().insert(s);
+    });
+    let day = purser_core::time::format_day(purser_core::time::day_of_micros(NOW_MICROS));
+    assert_eq!(list(&w)["archived_before"], day);
+    assert_eq!(super::revenue_tests::stats(&w, json!({ "summary": true }))["archived_before"], day);
 }
