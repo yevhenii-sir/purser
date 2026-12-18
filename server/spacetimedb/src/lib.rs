@@ -18,6 +18,7 @@ use std::time::Duration;
 mod access;
 mod admin_views;
 mod alerts;
+mod archive;
 mod backup;
 mod catalog;
 mod client_guard;
@@ -1127,7 +1128,7 @@ pub fn grant_manual(ctx: &ReducerContext, i: &ManualGrantInput, by: &str) -> Res
     let game_key = ctx.db.game_app().app_id().find(&i.app_id).map(|a| a.game_key).unwrap_or_default();
     let tx_id = manual_transaction_id(&game_key, &if i.transaction_id.is_empty() { format!("manual-{now}") } else { i.transaction_id.clone() });
     let id = ledger_id(store::MANUAL, &tx_id);
-    if ctx.db.purchase().id().find(&id).is_some() {
+    if ctx.db.purchase().id().find(&id).is_some() || crate::archive::shadow(ctx, &id).is_some() {
         return Err("[ERR_TX_EXISTS] Transaction already exists".into());
     }
     crate::ledger::insert_purchase(ctx, Purchase {
@@ -1259,7 +1260,8 @@ pub fn admin_import_purchases(ctx: &ReducerContext, json: String) -> Result<(), 
             }
             known_apps.insert(r.app_id.clone());
         }
-        if ctx.db.purchase().id().find(&r.id).is_some() {
+        // Archived here already: processed, like a row that exists.
+        if ctx.db.purchase().id().find(&r.id).is_some() || crate::archive::shadow(ctx, &r.id).is_some() {
             skipped += 1;
             continue;
         }

@@ -424,6 +424,7 @@ mod ledger_index_tests;
 mod server_api_tests;
 mod sign_in_tests;
 mod moving_tests;
+mod archive_tests;
 
 // The profile of every feature at growing ledger sizes (an ignored test).
 #[path = "../profile.rs"]

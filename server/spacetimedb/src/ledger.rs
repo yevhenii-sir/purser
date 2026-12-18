@@ -12,6 +12,8 @@ use crate::delivery_client;
 use crate::players::player_profile;
 use crate::stores;
 use crate::support::{admin_reinstate, admin_revoke};
+use crate::ledger_index::{owned_purchase, pending_purchase, running_subscription};
+use crate::poll::store_poll;
 use crate::{game_app, product, purchase, purchase_log, GameApp, Product, Purchase, PurchaseLog, RetrySchedule};
 use purser_core::event::{delivery, event_type, reason, BillingEvent};
 use purser_core::model::{kind, status, store, StoreTx};
@@ -65,6 +67,35 @@ pub fn insert_purchase(tx: &ReducerContext, mut p: Purchase) -> Purchase {
     bump(tx, &p.app_id, &p.status, true);
     crate::ledger_index::sync(tx, &p);
     tx.db.purchase().insert(p)
+}
+
+/// Takes an archived ledger row out of the database: the row, its log and its re-check, with a
+/// shadow left in `archived_purchase` (`owner`: the hashed owner). Refuses (false, nothing
+/// changed) a row the worker has work for, a player owns or a subscription runs on. The Overview
+/// counters keep counting it.
+#[allow(dead_code)] // the archive job calls it (next commit)
+pub fn archive_remove(tx: &ReducerContext, id: &str, owner: String) -> bool {
+    let Some(p) = tx.db.purchase().id().find(id.to_string()) else {
+        return false;
+    };
+    if tx.db.pending_purchase().purchase_id().find(id.to_string()).is_some()
+        || tx.db.owned_purchase().purchase_id().find(id.to_string()).is_some()
+        || tx.db.running_subscription().purchase_id().find(id.to_string()).is_some()
+    {
+        return false;
+    }
+    let logs: Vec<u64> = tx.db.purchase_log().purchase_id().filter(id).map(|l| l.id).collect();
+    for log_id in logs {
+        tx.db.purchase_log().id().delete(log_id);
+    }
+    tx.db.store_poll().purchase_id().delete(id.to_string());
+    crate::idc::forget(tx, id);
+    tx.db.purchase().id().delete(id.to_string());
+    crate::archive::insert_shadow(
+        tx,
+        crate::archive::ArchivedPurchase { id: id.to_string(), owner, status: p.status, archived_at_micros: tx_now_micros(tx) },
+    );
+    true
 }
 
 /// Where a new subscription row stands in its subscription (`purser_core::revenue::PeriodFacts`):
@@ -438,6 +469,15 @@ fn record_row(
         return Ok((id, None));
     }
 
+    // An archived transaction was processed: it is never recorded (or granted) again.
+    if let Some(s) = crate::archive::shadow(tx, &id) {
+        return Err(if crate::archive::owned_by(&s, user_id) {
+            format!("[ERR_TX_ARCHIVED] transaction {} was processed and archived ({})", st.transaction_id, s.status)
+        } else {
+            format!("[ERR_TX_CLAIMED] transaction {} already belongs to another user", st.transaction_id)
+        });
+    }
+
     let today = (crate::ctx::tx_now_micros(tx) / 86_400_000_000) as i32;
     let fx = (claim.price_micros > 0).then(|| crate::revenue::fx_table(tx, today - 14, today));
     let usd = |micros: i64, ccy: &str| fx.as_ref()?.to_usd_micros(micros, ccy, today);
@@ -502,6 +542,7 @@ pub fn consumed_elsewhere(tx: &TxContext, app: &GameApp, product: &Product, st: 
         && product.kind == kind::CONSUMABLE
         && st.consumed
         && tx.db.purchase().id().find(st.ledger_id()).is_none()
+        && crate::archive::shadow(tx, &st.ledger_id()).is_none()
 }
 
 fn latest(rows: impl Iterator<Item = Purchase>) -> Option<Purchase> {

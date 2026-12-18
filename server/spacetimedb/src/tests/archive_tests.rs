@@ -1,0 +1,175 @@
+//! Archive of old ledger rows: shadows of archived transactions, the archive job.
+
+use super::*;
+use crate::archive::archived_purchase;
+use crate::ledger::purchase_count;
+use crate::purchase_log;
+
+/// Archives the ledger row `id` as the job does after a stored file: the row leaves, a shadow stays.
+fn archive_row(w: &World, id: &str) -> bool {
+    let mut removed = false;
+    w.write(|tx| {
+        let owner = tx.db.purchase().id().find(id.to_string()).map(|p| purser_core::support::erased_user_id(&p.user_id)).unwrap_or_default();
+        removed = crate::ledger::archive_remove(tx, id, owner);
+    });
+    removed
+}
+
+fn shadow(w: &World, id: &str) -> Option<crate::archive::ArchivedPurchase> {
+    w.test.with_reducer_tx(TestAuth::internal(), |tx| Ok::<_, ()>(tx.db.archived_purchase().id().find(id.to_string()))).unwrap()
+}
+
+fn outbox_len(w: &World) -> usize {
+    use crate::integrations::integration_outbox;
+    w.test.with_reducer_tx(TestAuth::internal(), |tx| Ok::<_, ()>(tx.db.integration_outbox().iter().count())).unwrap()
+}
+
+fn log_len(w: &World, id: &str) -> usize {
+    w.test.with_reducer_tx(TestAuth::internal(), |tx| Ok::<_, ()>(tx.db.purchase_log().purchase_id().filter(id).count())).unwrap()
+}
+
+#[test]
+fn archive_remove_moves_the_row_to_a_shadow() {
+    let w = World::new();
+    w.verify("player-1", "gems");
+    assert!(log_len(&w, LEDGER_ID) > 0);
+    assert!(archive_row(&w, LEDGER_ID));
+    assert!(w.find_purchase().is_none());
+    assert_eq!(log_len(&w, LEDGER_ID), 0, "its log leaves with it");
+    let s = shadow(&w, LEDGER_ID).expect("shadow");
+    assert_eq!((s.owner.as_str(), s.status.as_str()), (purser_core::support::erased_user_id("player-1").as_str(), status::COMPLETED));
+}
+
+#[test]
+fn a_replay_of_an_archived_purchase_by_another_player_is_claimed() {
+    let w = World::new();
+    w.verify("player-1", "gems");
+    assert!(archive_row(&w, LEDGER_ID));
+    let grants = w.reducer_calls();
+    let o = w.verify("player-2", "gems");
+    assert_eq!(o.http, 403, "{:?}", o.body);
+    assert!(o.body["message"].as_str().unwrap_or("").contains("ERR_TX_CLAIMED"), "{:?}", o.body);
+    assert_eq!(w.reducer_calls(), grants, "nothing granted");
+    assert!(w.find_purchase().is_none());
+}
+
+#[test]
+fn a_replay_by_the_same_player_grants_nothing_new() {
+    let w = World::new();
+    w.verify("player-1", "gems");
+    assert!(archive_row(&w, LEDGER_ID));
+    let grants = w.reducer_calls();
+    let events = outbox_len(&w);
+    let o = w.verify("player-1", "gems");
+    assert_eq!((o.http, o.body["status"].as_str()), (200, Some("success")), "{:?}", o.body);
+    w.run_worker();
+    assert_eq!(w.reducer_calls(), grants, "no new grant");
+    assert_eq!(outbox_len(&w), events, "no new integration event");
+    assert!(w.find_purchase().is_none(), "the row is not recreated");
+}
+
+#[test]
+fn a_revoked_archived_purchase_still_answers_revoked() {
+    let w = World::new();
+    w.verify("player-1", "gems");
+    w.write(|tx| {
+        let mut p = tx.db.purchase().id().find(LEDGER_ID.to_string()).unwrap();
+        p.status = status::REVOKED.into();
+        tx.db.purchase().id().update(p);
+    });
+    assert!(archive_row(&w, LEDGER_ID));
+    let o = w.verify("player-1", "gems");
+    assert_eq!((o.http, o.body["status"].as_str()), (200, Some(status::REVOKED)), "{:?}", o.body);
+}
+
+#[test]
+fn the_manual_grant_refuses_an_archived_id() {
+    let w = World::new();
+    w.as_admin(true);
+    let grant = |w: &World| {
+        w.test
+            .with_reducer_tx(TestAuth::internal(), |ctx| {
+                crate::admin_grant_manual(ctx, json!({ "app_id": APP, "user_id": "player-1", "product_id": "gems", "transaction_id": "comp-1" }).to_string())
+            })
+    };
+    grant(&w).unwrap();
+    w.run_drainers();
+    let id = w.test.with_reducer_tx(TestAuth::internal(), |tx| Ok::<_, ()>(tx.db.purchase().iter().find(|p| p.store == "manual").unwrap().id)).unwrap();
+    assert!(archive_row(&w, &id));
+    let e = grant(&w).unwrap_err();
+    assert!(e.contains("ERR_TX_EXISTS"), "{e}");
+}
+
+#[test]
+fn archive_remove_refuses_owned_rows() {
+    let w = World::new();
+    w.verify("player-1", "no_ads");
+    assert!(!archive_row(&w, LEDGER_ID));
+    assert!(w.find_purchase().is_some());
+    assert!(shadow(&w, LEDGER_ID).is_none());
+}
+
+#[test]
+fn the_counters_do_not_change() {
+    let w = World::new();
+    w.verify("player-1", "gems");
+    let counts = |w: &World| {
+        w.test
+            .with_reducer_tx(TestAuth::internal(), |tx| Ok::<_, ()>(tx.db.purchase_count().iter().map(|c| (c.key, c.count)).collect::<Vec<_>>()))
+            .unwrap()
+    };
+    let before = counts(&w);
+    assert!(archive_row(&w, LEDGER_ID));
+    assert_eq!(counts(&w), before);
+}
+
+#[test]
+fn the_import_skips_an_archived_transaction() {
+    let w = World::new();
+    w.verify("player-1", "gems");
+    assert!(archive_row(&w, LEDGER_ID));
+    w.as_admin(true);
+    let row = json!([{
+        "id": LEDGER_ID, "store": "google", "app_id": APP, "product_id": "gems", "kind": "consumable",
+        "transaction_id": ORDER, "original_transaction_id": ORDER, "purchase_token": TOKEN,
+        "user_id": "player-1", "status": "completed", "reason": "purchase", "store_action": "consume",
+        "expires_at_ms": 0, "environment": "production", "price_micros": 990000, "currency": "USD",
+        "app_instance_id": "", "was_granted": true, "attempts": 0, "next_attempt_at_micros": 0,
+        "last_error": "", "created_at_micros": NOW_MICROS - 1_000_000, "updated_at_micros": NOW_MICROS - 1_000_000,
+    }])
+    .to_string();
+    w.test.with_reducer_tx(TestAuth::internal(), |ctx| crate::admin_import_purchases(ctx, row.clone())).unwrap();
+    assert!(w.find_purchase().is_none(), "the archived transaction is not imported back");
+}
+
+#[test]
+fn an_admin_reads_a_shadow_by_id() {
+    let w = World::new();
+    w.verify("player-1", "gems");
+    assert!(archive_row(&w, LEDGER_ID));
+    w.as_admin(true);
+    let q: crate::access::SelectQuery =
+        serde_json::from_value(json!({ "table": "archived_purchase", "where": { "column": "id", "equals": LEDGER_ID } })).unwrap();
+    let rows = w.read(|tx| crate::access::select(tx, &q)).unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["status"], status::COMPLETED);
+    let all: crate::access::SelectQuery = serde_json::from_value(json!({ "table": "archived_purchase" })).unwrap();
+    assert!(w.read(|tx| crate::access::select(tx, &all)).is_err(), "read by id only");
+}
+
+#[test]
+fn the_ledger_never_records_an_archived_transaction_again() {
+    let w = World::new();
+    w.verify("player-1", "gems");
+    assert!(archive_row(&w, LEDGER_ID));
+    let body = json!({ "orderId": ORDER, "purchaseState": 0, "consumptionState": 1, "acknowledgementState": 1 }).to_string();
+    let st = purser_core::google::parse_product_purchase(PACKAGE, "gems", TOKEN, &body).unwrap();
+    let product = Product::new(APP, "gems", kind::CONSUMABLE);
+    use crate::ctx::Ctx;
+    let answers: Vec<String> = w.ctx().tx(|tx| {
+        ["player-1", "player-2"].iter().map(|user| crate::ledger::record_active(tx, &product, &st, user, "").unwrap_err()).collect()
+    });
+    assert!(answers[0].contains("ERR_TX_ARCHIVED"), "{}", answers[0]);
+    assert!(answers[1].contains("ERR_TX_CLAIMED"), "{}", answers[1]);
+    assert!(w.find_purchase().is_none());
+}

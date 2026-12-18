@@ -4,6 +4,7 @@
 //! private tables with `/sql`).
 
 use crate::alerts::{alert_channel, alert_log, alert_state};
+use crate::archive::archived_purchase;
 use crate::health::app_check;
 use crate::integrations::{integration, integration_dead, integration_health};
 use crate::steam::steam_build;
@@ -410,6 +411,8 @@ fn read(ctx: &ReducerContext, table: &str, column: &str, value: &str) -> Result<
         },
         "purchase_log" if column == "purchase_id" => rows(db.purchase_log().purchase_id().filter(value)),
         "purchase_log" => return Err("[ERR_BAD_QUERY] the purchase log is read by purchase_id".into()),
+        "archived_purchase" if column == "id" => rows(db.archived_purchase().id().find(value.to_string()).into_iter()),
+        "archived_purchase" => return Err("[ERR_BAD_QUERY] archived purchases are read by id".into()),
         other => return Err(format!("[ERR_BAD_QUERY] unknown table {other}")),
     };
     Ok(if column.is_empty() { all } else { all.into_iter().filter(|r| matches(r, column, value)).collect() })
@@ -425,6 +428,7 @@ fn has_index(table: &str, column: &str) -> bool {
             | ("paywall_test", "placement_key")
             | ("admin_audit" | "forwarded_daily", "since")
             | ("purchase" | "purchase_log", _)
+            | ("archived_purchase", "id")
     )
 }
 
@@ -507,7 +511,8 @@ pub fn select(ctx: &ReducerContext, q: &SelectQuery) -> Result<Vec<Value>, Strin
 fn visible(ctx: &ReducerContext, who: &Who, apps: &BTreeSet<String>, table: &str, row: &Value) -> bool {
     let s = |k: &str| row[k].as_str().unwrap_or("");
     match table {
-        "alert_channel" | "alert_log" => false,
+        // A shadow does not say its build: server-wide, like the alert channels.
+        "alert_channel" | "alert_log" | "archived_purchase" => false,
         "credential" => s("key").split_once('/').is_some_and(|(scope, _)| apps.contains(scope)),
         "paywall_test" => s("placement_key").split_once('/').is_some_and(|(game, _)| who.sees_game(game)),
         "purchase_log" => ctx.db.purchase().id().find(s("purchase_id").to_string()).is_some_and(|p| apps.contains(&p.app_id)),

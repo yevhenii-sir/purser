@@ -296,6 +296,8 @@ fn health_only(ctx: &mut impl Ctx, app_id: &str, fetched_ok: bool, o: Outcome) -
 #[allow(clippy::large_enum_variant)]
 enum Recorded {
     ConsumedElsewhere,
+    /// An archived transaction: answered from its shadow, nothing recorded or granted again.
+    Archived(crate::archive::ArchivedPurchase),
     Refused(String),
     Leased(ledger::Lease),
 }
@@ -393,6 +395,9 @@ fn verify_with(
             // (leased as it is written, so the worker cannot take it before this request runs it).
             let recorded = ctx.tx(|tx| {
                 health::verified(tx, &app.app_id, fetched_ok);
+                if let Some(s) = crate::archive::shadow(tx, &st.ledger_id()) {
+                    return Recorded::Archived(s);
+                }
                 if !client_finished && ledger::consumed_elsewhere(tx, app, &product, &st) {
                     return Recorded::ConsumedElsewhere;
                 }
@@ -410,6 +415,18 @@ fn verify_with(
                     return with_status(403, "forbidden", "[ERR_CONSUMED_ELSEWHERE] purchase was already consumed outside this server");
                 }
                 Recorded::Refused(e) => return with_status(403, "forbidden", &e),
+                Recorded::Archived(s) if !crate::archive::owned_by(&s, &claim.user_id) => {
+                    return with_status(403, "forbidden", &format!("[ERR_TX_CLAIMED] transaction {} already belongs to another user", st.transaction_id));
+                }
+                // The answer its final status gave before it was archived.
+                Recorded::Archived(s) => {
+                    return match s.status.as_str() {
+                        status::GRANTED | status::COMPLETED => with_status(200, "success", ""),
+                        status::REVOKE_PENDING | status::REVOKED => with_status(200, status::REVOKED, ""),
+                        status::EXPIRE_PENDING | status::EXPIRED => with_status(200, status::EXPIRED, ""),
+                        _ => with_status(403, "forbidden", "the purchase was rejected"),
+                    };
+                }
             };
             match ledger::run(ctx, lease) {
                 Some(p) if p.status == status::GRANTED || p.status == status::COMPLETED => with_status(200, "success", ""),
