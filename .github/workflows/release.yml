@@ -63,7 +63,7 @@ jobs:
           mkdir dist
           cp server/target/wasm32-unknown-unknown/release/purser.wasm dist/
           (cd dist && sha256sum purser.wasm > purser.wasm.sha256)
-          (cd server && zip -qr ../dist/seed.example.zip seed.example seed.py stdb.py backup.py publish_check.py migrate.py setup_google.py bulk_setup.py mcp_server.py import_revenuecat.py spacetime.example.json README.md admin-ui/src/lib/registry.json)
+          (cd server && zip -qr ../dist/seed.example.zip seed.example seed.py stdb.py backup.py publish_check.py releases.py upgrade.py migrate.py setup_google.py bulk_setup.py mcp_server.py import_revenuecat.py spacetime.example.json README.md admin-ui/src/lib/registry.json)
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: release-assets

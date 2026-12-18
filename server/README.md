@@ -4,7 +4,8 @@ A replacement for Adapty: a SpacetimeDB module that verifies Google Play, App St
 
 This is the server reference: tables, secrets, the HTTP API and admin calls. To get started, see the [quick start](../README.md#quick-start).
 
-- Your database name goes into `spacetime.json` (copy `spacetime.example.json`) for `seed.py`, `bulk_setup.py`, `setup_google.py` and `mcp_server.py`; `backup.py`, `migrate.py` and `publish_check.py` take it as an argument. The scripts use the token of `spacetime login`, or `PURSER_TOKEN` when it is set.
+- Your database name goes into `spacetime.json` (copy `spacetime.example.json`) for `seed.py`, `bulk_setup.py`, `setup_google.py` and `mcp_server.py`; `backup.py`, `migrate.py`, `publish_check.py` and `upgrade.py` take it as an argument. The scripts use the token of `spacetime login`, or `PURSER_TOKEN` when it is set.
+- `upgrade.py` — upgrades a database through every release after the one it runs, in order, in place (a release's migration matches the release before it); `releases.py` is what it and `publish_check.py` know about Purser's releases. See [docs/self-hosting.md](../docs/self-hosting.md#upgrading).
 - `mcp_server.py` — an MCP server for Claude and other MCP clients; see [docs/mcp.md](../docs/mcp.md).
 - SpacetimeDB **2.19.0**, HTTP handlers (`features = ["unstable"]`, beta).
 - `core/` — pure logic without SpacetimeDB (JWT, parsing store responses and notifications, delivery contract), covered by tests.
