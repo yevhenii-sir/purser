@@ -40,6 +40,28 @@ class GitHub(unittest.TestCase):
         with mock.patch.object(releases, "fetch", return_value=json.dumps(answer).encode()):
             self.assertEqual(releases.published(), ["v0.1.0"])
 
+    def test_a_github_token_goes_to_the_api_only(self):
+        sent = []
+
+        class Answer:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+            def read(self):
+                return b"[]"
+
+        def urlopen(req, timeout):
+            sent.append((req.full_url, req.get_header("Authorization")))
+            return Answer()
+        with mock.patch.dict(os.environ, {"GH_TOKEN": "gh-secret"}), mock.patch.object(releases.urllib.request, "urlopen", urlopen):
+            releases.fetch("https://api.github.com/repos/x/y/releases")
+            releases.fetch("https://github.com/x/y/releases/download/v1.0.0/purser.wasm")
+            releases.fetch("https://stdb.example.com/v1/database/db/route/healthz")
+        self.assertEqual([a for _, a in sent], ["Bearer gh-secret", None, None])
+
     def test_download_refuses_a_wrong_sha256(self):
         files = {"purser.wasm": b"x", "purser.wasm.sha256": ("0" * 64 + "  purser.wasm\n").encode()}
         with tempfile.TemporaryDirectory() as d, \

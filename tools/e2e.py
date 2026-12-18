@@ -9,7 +9,10 @@ gzipped admin page and its ETag, `/entitlements`, `/server/entitlements` with a 
 owner's `/sql` with `OR`, and a backup → `--delete-data` publish → restore round trip with
 `server/backup.py` (paged reads, the ledger reindex). With `--game-wasm` (the reference receiver,
 `server/game-receiver`) it also publishes a game database and delivers a grant to it through an
-inter-database call (`delivery = spacetimedb_idc`). Exit code 1 on the first failure.
+inter-database call (`delivery = spacetimedb_idc`). With `--upgrade-from` (the previous release's
+`purser.wasm`) it starts on that release instead: seeds it, publishes the module over it in place
+(as `upgrade.py` does) and checks the data is all there, then runs the rest against the upgraded
+database. Exit code 1 on the first failure.
 """
 import argparse
 import gzip
@@ -32,6 +35,7 @@ def main():
     p.add_argument("--server", default="http://127.0.0.1:3000")
     p.add_argument("--wasm", required=True)
     p.add_argument("--game-wasm", help="server/game-receiver's wasm: check delivery through inter-database calls")
+    p.add_argument("--upgrade-from", help="the previous release's purser.wasm: start on it and publish --wasm over it in place")
     a = p.parse_args()
     base = a.server.rstrip("/")
     wasm = open(a.wasm, "rb").read()
@@ -63,8 +67,9 @@ def main():
         sys.exit(f"no SpacetimeDB at {base}")
 
     tok = json.loads(req("POST", base + "/v1/identity")[2])["token"]
-    code, _, body = req("PUT", f"{base}/v1/database/{db}", wasm, "application/wasm", tok)
-    check(code == 200, f"publish ({code} {body[:200]!r})")
+    first = open(a.upgrade_from, "rb").read() if a.upgrade_from else wasm
+    code, _, body = req("PUT", f"{base}/v1/database/{db}", first, "application/wasm", tok)
+    check(code == 200, f"publish{' the previous release' if a.upgrade_from else ''} ({code} {body[:200]!r})")
     route = f"{base}/v1/database/{db}/route"
 
     def call(name, *args):
@@ -84,21 +89,49 @@ def main():
     package = "com.example.e2e"
     app, ios_app = f"google:{package}", f"apple:{package}"
     client = {"app_id": package, "store": "google"}
-    call("admin_upsert_game_app", json.dumps({"game_key": "e2e", "store_app_id": package, "platform": "android", "delivery": "none"}))
-    call("admin_upsert_game_app", json.dumps({"game_key": "e2e", "store_app_id": package, "platform": "ios", "delivery": "none"}))
-    call("admin_upsert_products", json.dumps([
-        {"app_id": app, "product_id": "vip", "kind": "subscription", "access": "premium"},
-        {"app_id": app, "product_id": "no_ads", "kind": "non_consumable"},
-    ]))
-    call("admin_upsert_alert_channel", json.dumps({"name": "ops", "kind": "webhook", "enabled": False, "settings": {"url": "https://hooks.example.com/e2e"}}))
-    call("admin_set_setting", "retention_days", "365")
-    for i in range(30):
-        call("admin_grant_manual", json.dumps({"app_id": app, "user_id": f"player-{i}", "product_id": "no_ads", "transaction_id": f"g-{i}"}))
+    seed(call, package, app)
+
+    # Tables an upgrade or a restore keeps: their counts, and the contents of the ones whose rows
+    # must come back as they were (the log without its ids).
+    tables = ["game_app", "product", "purchase", "purchase_log", "admin", "credential", "alert_channel", "purchase_count", "server_key"]
+    same = ["game_app", "product", "purchase", "server_key"]
+    counts = lambda: {t: len(sql(f"SELECT * FROM {t}")["rows"]) for t in tables}
+
+    def content():
+        """Rows as {column: value}: an upgrade may add columns, so they are compared on the columns both have."""
+        out = {}
+        for t in same:
+            r = sql(f"SELECT * FROM {t}")
+            names = [e["name"].get("some", e["name"]) if isinstance(e["name"], dict) else e["name"] for e in r["schema"]["elements"]]
+            out[t] = [dict(zip(names, row)) for row in r["rows"]]
+        return out
+
+    def differ(old, new):
+        bad = []
+        for t in same:
+            common = set(old[t][0]) & set(new[t][0]) if old[t] and new[t] else set()
+            pick = lambda rows: sorted(json.dumps({k: v for k, v in r.items() if k in common}, sort_keys=True) for r in rows)
+            if len(old[t]) != len(new[t]) or pick(old[t]) != pick(new[t]):
+                bad.append(t)
+        return bad
+    log_rows = lambda: sorted(json.dumps(r[1:]) for r in sql("SELECT * FROM purchase_log")["rows"])
+
+    if a.upgrade_from:
+        # The previous release's database, upgraded in place as upgrade.py does (no clear).
+        before, rows_before, log_before = counts(), content(), log_rows()
+        code, _, body = req("PUT", f"{base}/v1/database/{db}", wasm, "application/wasm", tok)
+        check(code == 200, f"publish over the previous release in place ({code} {body[:300]!r})")
+        after = counts()
+        check(after == before, f"rows after the upgrade {after} == {before}")
+        changed = differ(rows_before, content()) + (["purchase_log"] if log_rows() != log_before else [])
+        check(not changed, "rows after the upgrade are the same" + (f" (differ: {', '.join(changed)})" if changed else ""))
+        code, _, body = req("POST", f"{route}/entitlements", json.dumps({**client, "user_id": "player-3"}).encode())
+        check(code == 200 and json.loads(body)["non_consumables"] == ["no_ads"], f"/entitlements after the upgrade {body[:200]!r}")
 
     # Routes over HTTP.
     code, _, body = req("GET", f"{route}/healthz")
     health = json.loads(body)
-    check(code == 200 and "pending_purchases" in health, f"/healthz {health}")
+    check(code == 200 and "pending_purchases" in health and health.get("build"), f"/healthz {health}")
     code, h, body = req("GET", f"{route}/admin", headers={"Accept-Encoding": "gzip"})
     check(code == 200 and h.get("content-encoding") == "gzip" and gzip.decompress(body).startswith(b"<!doctype html>"), "admin page gzipped")
     code, _, _ = req("GET", f"{route}/admin", headers={"If-None-Match": h.get("etag", "")})
@@ -141,13 +174,7 @@ def main():
         idc(a, base, tok, db, req, check, call, sql)
 
     # Backup, a --delete-data publish of the same name, restore.
-    tables = ["game_app", "product", "purchase", "purchase_log", "admin", "credential", "alert_channel", "purchase_count", "server_key"]
-    before = {t: len(sql(f"SELECT * FROM {t}")["rows"]) for t in tables}
-    # Contents, not only counts: rows restored as they were (the log without its renumbered ids).
-    same = ["game_app", "product", "purchase", "server_key"]
-    content = lambda: {t: sorted(json.dumps(r, sort_keys=True) for r in sql(f"SELECT * FROM {t}")["rows"]) for t in same}
-    log_rows = lambda: sorted(json.dumps(r[1:]) for r in sql("SELECT * FROM purchase_log")["rows"])
-    content_before, log_before = content(), log_rows()
+    before, content_before, log_before = counts(), content(), log_rows()
     out = tempfile.mkdtemp(prefix="purser-e2e-")
     env = dict(os.environ, PURSER_TOKEN=tok)
     run = lambda *args: subprocess.run([sys.executable, "backup.py", *args], cwd=os.path.join(ROOT, "server"), env=env, capture_output=True, text=True)
@@ -158,9 +185,9 @@ def main():
     check(len(sql("SELECT * FROM purchase")["rows"]) == 0, "the database is empty after --delete-data")
     r = run("restore", "--server", base, "--database", db, "--dir", out)
     check(r.returncode == 0, "backup.py restore" + ("" if r.returncode == 0 else f" {r.stdout[-300:]} {r.stderr[-500:]}"))
-    after = {t: len(sql(f"SELECT * FROM {t}")["rows"]) for t in tables}
+    after = counts()
     check(after == before, f"rows after the restore {after} == {before}")
-    changed = [t for t, rows in content().items() if rows != content_before[t]]
+    changed = differ(content_before, content())
     if log_rows() != log_before:
         changed.append("purchase_log")
     check(not changed, "restored rows are the same as backed up" + (f" (differ: {', '.join(changed)})" if changed else ""))
@@ -170,6 +197,22 @@ def main():
     code, _, body = req("POST", f"{route}/entitlements", json.dumps({**client, "user_id": "player-3"}).encode())
     check(code == 200 and json.loads(body)["non_consumables"] == ["no_ads"], "/entitlements after the restore (owned purchases reindexed)")
     print("done")
+
+
+def seed(call, package, app):
+    """An app with Google Play and App Store builds, products, an alert channel, a setting and 30
+    granted purchases. With --upgrade-from it runs against the previous release: keep it to admin
+    calls that release has (a call it refuses fails with the call's name)."""
+    call("admin_upsert_game_app", json.dumps({"game_key": "e2e", "store_app_id": package, "platform": "android", "delivery": "none"}))
+    call("admin_upsert_game_app", json.dumps({"game_key": "e2e", "store_app_id": package, "platform": "ios", "delivery": "none"}))
+    call("admin_upsert_products", json.dumps([
+        {"app_id": app, "product_id": "vip", "kind": "subscription", "access": "premium"},
+        {"app_id": app, "product_id": "no_ads", "kind": "non_consumable"},
+    ]))
+    call("admin_upsert_alert_channel", json.dumps({"name": "ops", "kind": "webhook", "enabled": False, "settings": {"url": "https://hooks.example.com/e2e"}}))
+    call("admin_set_setting", "retention_days", "365")
+    for i in range(30):
+        call("admin_grant_manual", json.dumps({"app_id": app, "user_id": f"player-{i}", "product_id": "no_ads", "transaction_id": f"g-{i}"}))
 
 
 def idc(a, base, tok, db, req, check, call, sql):

@@ -85,7 +85,47 @@ jobs:
       # The version the module is built with (server/spacetimedb/Cargo.toml).
       - name: SpacetimeDB server
         run: docker run -d --name stdb -p 127.0.0.1:3000:3000 clockworklabs/spacetime:v2.19.0 start --listen-addr 0.0.0.0:3000
-      - run: python tools/e2e.py --server http://127.0.0.1:3000 --wasm wasm/purser.wasm --game-wasm wasm/purser_game_receiver.wasm
+      # The latest release (sha256 checked): the end to end starts on it and publishes this module over
+      # it in place, as upgrade.py does. A repository without releases (a fork) starts on this module.
+      - name: Previous release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          python3 - <<'PY' || echo "No previous release: the end to end starts on this module."
+          import os, sys
+          sys.path.insert(0, "server")
+          import releases
+          tags = releases.published(os.environ["REPO"])
+          if not tags:
+              sys.exit(1)
+          print("previous release:", tags[-1], releases.download(tags[-1], "prev", os.environ["REPO"]))
+          PY
+      - name: End to end
+        run: |
+          upgrade=""
+          [ -f prev/purser.wasm ] && upgrade="--upgrade-from prev/purser.wasm"
+          python tools/e2e.py --server http://127.0.0.1:3000 --wasm wasm/purser.wasm --game-wasm wasm/purser_game_receiver.wasm $upgrade
+      # upgrade.py itself, once two releases are on the chain: a database on the second-latest release
+      # upgrades to the latest one.
+      - name: Upgrade through releases (upgrade.py)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -eu
+          tags=$(python3 -c "import sys; sys.path.insert(0, 'server'); import releases as r; t = [x for x in r.published('$REPO') if r.parse(x) >= r.parse(r.CHAIN_START)]; print(' '.join(t[-2:]))")
+          set -- $tags
+          if [ $# -lt 2 ]; then echo "Skipped: fewer than two releases on the chain yet ($tags)."; exit 0; fi
+          python3 -c "import sys; sys.path.insert(0, 'server'); import releases as r; r.download('$1', 'chain', '$REPO')"
+          base=http://127.0.0.1:3000
+          db="purser-chain-$(date +%s)"
+          tok=$(curl -sf -X POST $base/v1/identity | python3 -c "import json, sys; print(json.load(sys.stdin)['token'])")
+          curl -sf -X PUT "$base/v1/database/$db" -H "Authorization: Bearer $tok" -H "Content-Type: application/wasm" --data-binary @chain/purser.wasm > /dev/null
+          (cd server && PURSER_TOKEN=$tok python3 upgrade.py --server $base --database "$db" --to "$2" --no-backup)
+          build=$(curl -s "$base/v1/database/$db/route/healthz" | python3 -c "import json, sys; print(json.load(sys.stdin).get('build'))")
+          [ "$build" = "$2" ] || { echo "::error::after upgrade.py the database runs $build, not $2"; exit 1; }
+          echo "ok: $1 -> $2 through upgrade.py"
       - name: Server log
         if: failure()
         run: docker logs stdb | tail -200

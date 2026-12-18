@@ -30,8 +30,13 @@ def parse(tag):
 
 
 def fetch(url, timeout=60):
-    """The body of a GET (raises urllib errors)."""
-    req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT, "Accept": "application/json, */*"})
+    """The body of a GET (raises urllib errors). `GH_TOKEN` / `GITHUB_TOKEN`, when set, goes to the
+    GitHub API only (its limit without a token is 60 calls an hour per address, which CI runners share)."""
+    headers = {"User-Agent": USER_AGENT, "Accept": "application/json, */*"}
+    gh = os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN")
+    if gh and url.startswith("https://api.github.com/"):
+        headers["Authorization"] = f"Bearer {gh}"
+    req = urllib.request.Request(url, headers=headers)
     with urllib.request.urlopen(req, timeout=timeout) as res:
         return res.read()
 
