@@ -319,7 +319,10 @@ fn profile_size(n: usize) -> Run {
         crate::archive::step(&mut ctx, budget);
         w.read(crate::archive::state).archived
     }, |n| format!("{n} archived"));
-    run.time(&w, "archive: prepare a batch (read + build the file)", 3, |w, _| w.read(|tx| crate::archive::prepare(tx).map(|b| b.body.len())), |b| format!("{} KB", b.unwrap_or(0) / 1024));
+    run.time(&w, "archive: prepare a batch (read + build the file)", 3, |w, _| w.read(|tx| crate::archive::prepare(tx).map(|b| (b.body.len(), b.read))), |b| {
+        let (bytes, read) = b.unwrap_or((0, 0));
+        format!("{} KB, {read} rows read", bytes / 1024)
+    });
     run
 }
 

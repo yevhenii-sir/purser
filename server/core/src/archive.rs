@@ -82,19 +82,25 @@ pub struct Facts {
     pub owned: bool,
     pub leased: bool,
     pub blocked: bool,
+    /// When the row's access ends (subscriptions; `access_until_ms` in micros, grace included).
+    pub access_until_micros: i64,
 }
 
 /// Nothing can happen to the row any more but a late refund, and it is older than the cutoff.
 /// Non-consumables are never archived (a restore must find them), nor the rows a subscription's
 /// period facts and renewals are read from.
 pub fn closed(f: &Facts, cutoff_micros: i64) -> bool {
-    if f.updated_at_micros >= cutoff_micros || f.has_work || f.owned || f.leased || f.blocked {
+    if f.updated_at_micros >= cutoff_micros || f.has_work || f.leased || f.blocked {
         return false;
     }
     match f.kind.as_str() {
-        kind::CONSUMABLE => matches!(f.status.as_str(), status::COMPLETED | status::REVOKED | status::REJECTED),
+        kind::CONSUMABLE => !f.owned && matches!(f.status.as_str(), status::COMPLETED | status::REVOKED | status::REJECTED),
+        // An earlier period stays `completed` (owned) after a renewal replaced it: it is closed
+        // once its access ended before the cutoff.
         kind::SUBSCRIPTION => {
-            !f.chain_last && !f.chain_first && !f.first_paid && matches!(f.status.as_str(), status::EXPIRED | status::REVOKED | status::REJECTED)
+            let ended = matches!(f.status.as_str(), status::EXPIRED | status::REVOKED | status::REJECTED)
+                || (status::is_owned(&f.status) && f.access_until_micros < cutoff_micros);
+            !f.chain_last && !f.chain_first && !f.first_paid && ended
         }
         _ => false,
     }
@@ -249,10 +255,17 @@ mod tests {
         assert!(!closed(&facts("non_consumable", "completed", 999), cutoff));
         assert!(!closed(&facts("non_consumable", "revoked", 999), cutoff));
         assert!(closed(&facts("subscription", "expired", 999), cutoff));
-        assert!(!closed(&facts("subscription", "completed", 999), cutoff));
+        assert!(!closed(&Facts { access_until_micros: 5_000, ..facts("subscription", "completed", 999) }, cutoff), "a period still running");
         assert!(!closed(&Facts { chain_last: true, ..facts("subscription", "expired", 999) }, cutoff));
         assert!(!closed(&Facts { chain_first: true, ..facts("subscription", "expired", 999) }, cutoff));
         assert!(!closed(&Facts { first_paid: true, ..facts("subscription", "revoked", 999) }, cutoff));
+        // A renewal stays `completed` after its period: archived once its access ended before the cutoff.
+        let ended = Facts { owned: true, access_until_micros: 900, ..facts("subscription", "completed", 999) };
+        assert!(closed(&ended, cutoff));
+        assert!(!closed(&Facts { access_until_micros: 1_000, ..ended.clone() }, cutoff), "access until the cutoff");
+        assert!(!closed(&Facts { chain_last: true, ..ended.clone() }, cutoff));
+        assert!(!closed(&Facts { first_paid: true, ..ended.clone() }, cutoff));
+        assert!(!closed(&Facts { owned: true, ..facts("non_consumable", "completed", 999) }, cutoff));
         for f in [
             Facts { has_work: true, ..facts("consumable", "completed", 999) },
             Facts { owned: true, ..facts("consumable", "completed", 999) },

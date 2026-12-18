@@ -21,7 +21,7 @@ The key is the secret `archive_s3_access_key` in the `default` scope (also setta
 A purchase is archived when it has not changed for `after_days` and nothing can happen to it any more, apart from a late refund:
 
 - consumables that were completed, refunded or rejected;
-- renewals of a subscription that ended, apart from the rows below.
+- earlier periods of a subscription (renewals) whose access ended before the cutoff, apart from the rows below.
 
 Never archived:
 
@@ -35,7 +35,7 @@ Why 400 days by default: stores report refunds long after a purchase (Google voi
 
 ## What stays in the database
 
-- **Revenue.** The daily totals are not touched, so the Revenue page and the Overview show the same numbers as before. The archive's boundary (Server → Archive: "archived before ...") is the first day whose purchases are all still in the database. A revenue rebuild recounts only the days from the boundary on and keeps the days before it as they are.
+- **Revenue.** The daily totals are not touched, so the Revenue page and the Overview show the same numbers as before. The archive's boundary (Server → Archive: "archived before ...") is the first day whose purchases are all still in the database. A revenue rebuild recounts only the days from the boundary on and keeps the days before it as they are; while one runs, the archive waits.
 - **The counters** of the Overview (purchases by status) keep counting archived purchases.
 - **A shadow of every archived transaction** (`archived_purchase`: the id, the hashed owner, the final status; about 100 bytes instead of 1-1.5 KB). A receipt sent again is answered as it was before: the same player gets the purchase's final status and nothing is granted again, another player gets `[ERR_TX_CLAIMED]`. Manual grants and imports treat it as an existing transaction.
 
@@ -45,7 +45,7 @@ History older than the boundary cannot be imported any more (`[ERR_BEFORE_ARCHIV
 
 ## Late refunds
 
-A store event about an archived purchase (a refund, an expiration) is counted (Server → Archive: "store events about archived purchases") and logged, but not applied: the revenue of those days stays as it was, and the game is not told. With the default 400 days this is rare.
+A store event about an archived purchase (a refund, an expiration), or about an archived period of a subscription, is counted (Server → Archive: "store events about archived purchases") and logged, but not applied: the revenue of those days stays as it was, the game is not told, and the subscription's other periods are not touched. With the default 400 days this is rare.
 
 ## The files
 

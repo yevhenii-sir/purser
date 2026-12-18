@@ -21,6 +21,8 @@ pub struct ArchivedPurchase {
     pub owner: String,
     /// Its final status (`completed`, `revoked`, `expired`, `rejected`).
     pub status: String,
+    /// Indexed: backups read the table in pages of it (`backup.rs`).
+    #[index(btree)]
     pub archived_at_micros: i64,
 }
 
@@ -50,10 +52,12 @@ pub(crate) fn insert_shadow(tx: &ReducerContext, row: ArchivedPurchase) {
 // ---------------------------------------------------------------------
 
 const STATE_KEY: &str = "archive";
-/// Ledger rows read for one file (at most; rows of one `updated_at_micros` are never split).
+/// Ledger rows looked at for one file (at most).
 pub const BATCH: usize = 250;
 /// First window of `updated_at_micros` read for a batch: a day.
 const FIRST_WINDOW_MICROS: i64 = 86_400_000_000;
+/// The narrowest first window (a second).
+const MIN_WINDOW_MICROS: i64 = 1_000_000;
 const FIRST_RETRY_MICROS: i64 = 60_000_000;
 const MAX_RETRY_MICROS: i64 = 6 * 3_600_000_000;
 
@@ -65,8 +69,13 @@ pub struct ArchiveState {
     pub key: String,
     /// `purser_core::archive::Settings` as JSON; empty: never set (off).
     pub settings_json: String,
-    /// Rows updated before this were looked at already.
+    /// Rows updated before this were looked at already, and rows updated at it with an id up to
+    /// `cursor_id` (a batch can end inside the rows of one time).
     pub cursor_micros: i64,
+    pub cursor_id: String,
+    /// The first window the next batch reads (0: a day): the time the last full batch spanned, so a
+    /// busy stretch of the ledger is read about a batch at a time.
+    pub window_micros: i64,
     /// Days before this may have rows in the archive: the revenue rebuild keeps them as counted.
     pub boundary_day: i32,
     pub archived: u64,
@@ -152,8 +161,13 @@ pub struct Batch {
     rows: Vec<(String, i64, String)>,
     /// Orders written with them: `(ledger id, table, key)`; they leave with their purchase.
     orders: Vec<(String, &'static str, String)>,
-    /// Where the next batch starts.
+    /// Where the next batch starts: `(updated_at_micros, last id taken at it)`.
     next_cursor: i64,
+    next_cursor_id: String,
+    next_window: i64,
+    /// Ledger rows the step read to build it (the tests and the profile check it).
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub read: usize,
     /// The first day no archived row has an event on (the boundary once the file is stored).
     cutoff_day: i32,
 }
@@ -187,12 +201,15 @@ pub fn prepare(tx: &ReducerContext) -> Option<Batch> {
     let mut s = state(tx);
     let settings = purser_core::archive::Settings::parse(&s.settings_json).ok()?;
     let now = crate::ctx::tx_now_micros(tx);
-    if !settings.enabled || s.config_error || s.retry_at_micros > now || crate::moving::holds(tx) {
+    // A revenue rebuild counts the ledger against the boundary it started with: nothing leaves
+    // (and the boundary stays) until it is done.
+    if !settings.enabled || s.config_error || s.retry_at_micros > now || crate::moving::holds(tx) || crate::revenue::rebuilding(tx) {
         return None;
     }
     let secret = archive_secret(tx);
     let cutoff = now - settings.after_days * purser_core::time::MICROS_PER_DAY;
-    let read = crate::scan::first_rows(s.cursor_micros, cutoff - 1, BATCH, FIRST_WINDOW_MICROS, |lo, hi| {
+    let first_window = if s.window_micros > 0 { s.window_micros } else { FIRST_WINDOW_MICROS };
+    let read = crate::scan::first_rows(s.cursor_micros, cutoff - 1, BATCH, first_window, |lo, hi| {
         let hi = hi.min(cutoff - 1);
         if lo > hi {
             return Vec::new();
@@ -200,21 +217,27 @@ pub fn prepare(tx: &ReducerContext) -> Option<Batch> {
         tx.db.purchase().updated_at_micros().filter(lo..=hi).collect::<Vec<Purchase>>()
     });
     let mut next_cursor = read.next.unwrap_or(cutoff).min(cutoff);
-    // A window can hold many more rows than a batch: the oldest `BATCH`, never splitting the rows
-    // of one `updated_at_micros` (the next batch starts at the first value left out).
-    let mut candidates = read.rows;
+    let mut next_cursor_id = String::new();
+    let mut next_window = 0;
+    let read_rows = read.rows.len();
+    // A window can hold many more rows than a batch: the oldest `BATCH` by `(updated_at, id)`,
+    // after those a batch that ended inside one time took already.
+    let mut candidates: Vec<Purchase> =
+        read.rows.into_iter().filter(|p| !(p.updated_at_micros == s.cursor_micros && p.id.as_str() <= s.cursor_id.as_str())).collect();
     if candidates.len() > BATCH {
         candidates.sort_by(|a, b| (a.updated_at_micros, a.id.as_str()).cmp(&(b.updated_at_micros, b.id.as_str())));
-        let cut = candidates[BATCH].updated_at_micros;
-        let keep = if candidates[0].updated_at_micros == cut { cut + 1 } else { cut };
-        candidates.retain(|p| p.updated_at_micros < keep);
-        next_cursor = keep.min(next_cursor);
+        candidates.truncate(BATCH);
+        let last = &candidates[BATCH - 1];
+        next_cursor = last.updated_at_micros;
+        next_cursor_id = last.id.clone();
+        next_window = (last.updated_at_micros - candidates[0].updated_at_micros + 1).clamp(MIN_WINDOW_MICROS, FIRST_WINDOW_MICROS);
     }
     let mut lines = Vec::new();
     let mut rows = Vec::new();
     let mut orders = Vec::new();
+    let mut chains = std::collections::HashMap::new();
     for p in candidates {
-        if !purser_core::archive::closed(&facts(tx, &p, now), cutoff) {
+        if !closed(tx, &p, now, cutoff, &mut chains) {
             continue;
         }
         let row_orders = orders_of(tx, &p);
@@ -223,8 +246,10 @@ pub fn prepare(tx: &ReducerContext) -> Option<Batch> {
         rows.push((p.id.clone(), p.updated_at_micros, purser_core::support::erased_user_id(&p.user_id)));
     }
     if rows.is_empty() {
-        if next_cursor != s.cursor_micros {
+        if (next_cursor, next_cursor_id.as_str(), next_window) != (s.cursor_micros, s.cursor_id.as_str(), s.window_micros) {
             s.cursor_micros = next_cursor;
+            s.cursor_id = next_cursor_id;
+            s.window_micros = next_window;
             save_state(tx, s);
         }
         return None;
@@ -232,7 +257,7 @@ pub fn prepare(tx: &ReducerContext) -> Option<Batch> {
     let day = purser_core::time::day_of_micros(now);
     let key = purser_core::archive::object_key(&settings.prefix, day, now / 1000, (s.files % u32::MAX as u64) as u32);
     let body = lines.join("\n") + "\n";
-    Some(Batch { key, body, settings, secret, rows, orders, next_cursor, cutoff_day: purser_core::time::day_of_micros(cutoff - 1) + 1 })
+    Some(Batch { key, body, settings, secret, rows, orders, next_cursor, next_cursor_id, next_window, read: read_rows, cutoff_day: purser_core::time::day_of_micros(cutoff - 1) + 1 })
 }
 
 /// After the upload: the rows leave (2xx) or the next try waits.
@@ -241,6 +266,11 @@ pub fn finish(tx: &ReducerContext, b: &Batch, result: Result<u16, String>) {
     let mut s = state(tx);
     s.last_run_micros = now;
     match result {
+        // A rebuild started while the file was uploaded: the rows stay (the file is a duplicate
+        // the next one repeats).
+        Ok(status) if (200..300).contains(&status) && crate::revenue::rebuilding(tx) => {
+            save_state(tx, s);
+        }
         Ok(status) if (200..300).contains(&status) => {
             let mut archived = 0;
             for (id, updated, owner) in &b.rows {
@@ -260,7 +290,11 @@ pub fn finish(tx: &ReducerContext, b: &Batch, result: Result<u16, String>) {
             s.last_error.clear();
             s.failures = 0;
             s.retry_at_micros = 0;
-            s.cursor_micros = s.cursor_micros.max(b.next_cursor);
+            if (b.next_cursor, b.next_cursor_id.as_str()) > (s.cursor_micros, s.cursor_id.as_str()) {
+                s.cursor_micros = b.next_cursor;
+                s.cursor_id = b.next_cursor_id.clone();
+            }
+            s.window_micros = b.next_window;
             s.boundary_day = s.boundary_day.max(b.cutoff_day);
             save_state(tx, s);
             crate::alerts::resolve(tx, purser_core::alerts::rule::ARCHIVE_FAILING, "");
@@ -289,37 +323,51 @@ pub fn finish(tx: &ReducerContext, b: &Batch, result: Result<u16, String>) {
 }
 
 /// What decides whether `p` may leave the database.
-fn facts(tx: &ReducerContext, p: &Purchase, now: i64) -> purser_core::archive::Facts {
-    let (mut chain_first, mut chain_last, mut first_paid) = (false, false, false);
-    if p.kind == purser_core::model::kind::SUBSCRIPTION {
-        let mut chain: Vec<Purchase> = if p.original_transaction_id.is_empty() {
-            vec![p.clone()]
-        } else {
-            tx.db
-                .purchase()
-                .original_transaction_id()
-                .filter(p.original_transaction_id.as_str())
-                .filter(|o| o.app_id == p.app_id && o.store == p.store)
-                .collect()
-        };
-        chain.sort_by(|a, b| (a.created_at_micros, a.id.as_str()).cmp(&(b.created_at_micros, b.id.as_str())));
-        chain_first = chain.first().is_none_or(|o| o.id == p.id);
-        chain_last = chain.last().is_none_or(|o| o.id == p.id);
-        first_paid = chain.iter().find(|o| !o.trial).is_none_or(|o| o.id == p.id);
-    }
-    purser_core::archive::Facts {
+/// Whether ledger row `p` is closed (`purser_core::archive::closed`). The subscription's chain is
+/// read only for a row closed without it, once per chain of a batch (`chains`: original id →
+/// `(created_at, id, trial)` in order).
+fn closed(tx: &ReducerContext, p: &Purchase, now: i64, cutoff: i64, chains: &mut std::collections::HashMap<String, Vec<(i64, String, bool)>>) -> bool {
+    let mut f = purser_core::archive::Facts {
         kind: p.kind.clone(),
         status: p.status.clone(),
         updated_at_micros: p.updated_at_micros,
-        chain_last,
-        chain_first,
-        first_paid,
+        chain_last: false,
+        chain_first: false,
+        first_paid: false,
         has_work: p.next_attempt_at_micros > 0 || tx.db.pending_purchase().purchase_id().find(p.id.clone()).is_some(),
         owned: tx.db.owned_purchase().purchase_id().find(p.id.clone()).is_some()
             || tx.db.running_subscription().purchase_id().find(p.id.clone()).is_some(),
         leased: p.lease_until_micros > now,
         blocked: p.blocked,
+        access_until_micros: p.access_until_ms().saturating_mul(1000),
+    };
+    // The chain's facts only keep a row: without them, a row that stays is decided.
+    if !purser_core::archive::closed(&f, cutoff) || p.kind != purser_core::model::kind::SUBSCRIPTION {
+        return purser_core::archive::closed(&f, cutoff);
     }
+    let chain = if p.original_transaction_id.is_empty() {
+        vec![(p.created_at_micros, p.id.clone(), p.trial)]
+    } else {
+        chains
+            .entry(format!("{}\n{}\n{}", p.app_id, p.store, p.original_transaction_id))
+            .or_insert_with(|| {
+                let mut c: Vec<(i64, String, bool)> = tx
+                    .db
+                    .purchase()
+                    .original_transaction_id()
+                    .filter(p.original_transaction_id.as_str())
+                    .filter(|o| o.app_id == p.app_id && o.store == p.store)
+                    .map(|o| (o.created_at_micros, o.id, o.trial))
+                    .collect();
+                c.sort();
+                c
+            })
+            .clone()
+    };
+    f.chain_first = chain.first().is_none_or(|o| o.1 == p.id);
+    f.chain_last = chain.last().is_none_or(|o| o.1 == p.id);
+    f.first_paid = chain.iter().find(|o| !o.2).is_none_or(|o| o.1 == p.id);
+    purser_core::archive::closed(&f, cutoff)
 }
 
 /// One line of the file: the scrubbed row, its log and its finished orders.
@@ -410,6 +458,9 @@ pub fn admin_archive_test(ctx: &mut spacetimedb::ProcedureContext) -> String {
         rows: Vec::new(),
         orders: Vec::new(),
         next_cursor: 0,
+        next_cursor_id: String::new(),
+        next_window: 0,
+        read: 0,
         cutoff_day: 0,
     };
     match upload(ctx, &batch) {

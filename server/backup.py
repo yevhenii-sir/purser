@@ -94,6 +94,7 @@ PAGED = {
     "subscription_daily": ("day", *DAYS),
     "paywall_daily": ("day", *DAYS),
     "paywall_viewer": ("last_day", *DAYS),
+    "archived_purchase": ("archived_at_micros", *MICROS),
 }
 PAGE = 20_000
 # Where a restore stopped (in the backup's directory).

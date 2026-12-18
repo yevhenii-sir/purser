@@ -13,8 +13,8 @@ use spacetimedb::{ProcedureContext, ReducerContext};
 /// Rows of one answer, at most (a page never splits rows of one column value: it may hold a few more).
 pub const MAX_PAGE: u32 = 20_000;
 
-/// Missing ids in a row after which `purchase_log` has no more (sequences skip blocks of 4096).
-const ID_GAP: u64 = 20_000;
+/// `purchase_log` ids looked up in one answer, at most (the rest: `next`).
+const ID_LOOKUPS: u64 = 200_000;
 
 /// Tables read here and the integer column their pages follow.
 pub const TABLES: &[(&str, &str)] = &[
@@ -28,6 +28,7 @@ pub const TABLES: &[(&str, &str)] = &[
     ("subscription_daily", "day"),
     ("paywall_daily", "day"),
     ("paywall_viewer", "last_day"),
+    ("archived_purchase", "archived_at_micros"),
 ];
 
 /// One page of `table`: rows whose column is `from` or more, in the column's order, about `limit`
@@ -37,11 +38,24 @@ pub const TABLES: &[(&str, &str)] = &[
 #[spacetimedb::procedure]
 pub fn admin_backup_page(ctx: &mut ProcedureContext, table: String, from: i64, limit: u32) -> String {
     let limit = limit.clamp(1, MAX_PAGE) as usize;
+    // The id the log's next row would get, past every row it holds: a row inserted and rolled back.
+    let log_end = if table == "purchase_log" {
+        ctx.try_with_tx(|tx| {
+            use crate::purchase_log;
+            use spacetimedb::Table;
+            let probe = crate::PurchaseLog { id: 0, purchase_id: String::new(), event: String::new(), details: String::new(), at_micros: 0 };
+            Err::<(), u64>(tx.db.purchase_log().insert(probe).id)
+        })
+        .err()
+        .unwrap_or(0)
+    } else {
+        0
+    };
     ctx.with_tx(|tx| {
         if let Err(e) = access::require(tx, Cap::Owner) {
             return json!({ "error": e }).to_string();
         }
-        match page(tx, &table, from, limit) {
+        match page(tx, &table, from, limit, log_end) {
             Ok(v) => v.to_string(),
             Err(e) => json!({ "error": e }).to_string(),
         }
@@ -81,8 +95,9 @@ fn day_bound(v: i64) -> i32 {
     v.clamp(i32::MIN as i64, i32::MAX as i64) as i32
 }
 
-fn page(tx: &ReducerContext, table: &str, from: i64, limit: usize) -> Result<Value, String> {
+fn page(tx: &ReducerContext, table: &str, from: i64, limit: usize, log_end: u64) -> Result<Value, String> {
     use crate::access::admin_audit;
+    use crate::archive::archived_purchase;
     use crate::integrations::user_attribution;
     use crate::paywalls::{paywall_daily, paywall_viewer};
     use crate::players::player_profile;
@@ -97,6 +112,7 @@ fn page(tx: &ReducerContext, table: &str, from: i64, limit: usize) -> Result<Val
         "purchase" => paged(from, now, HOUR, limit, |lo, hi| tx.db.purchase().created_at_micros().filter(lo..=hi).collect(), |r| r.created_at_micros),
         "admin_audit" => paged(from, now, HOUR, limit, |lo, hi| tx.db.admin_audit().at_micros().filter(lo..=hi).collect(), |r| r.at_micros),
         "user_attribution" => paged(from, now, HOUR, limit, |lo, hi| tx.db.user_attribution().updated_at_micros().filter(lo..=hi).collect(), |r| r.updated_at_micros),
+        "archived_purchase" => paged(from, now, HOUR, limit, |lo, hi| tx.db.archived_purchase().archived_at_micros().filter(lo..=hi).collect(), |r| r.archived_at_micros),
         "player_profile" => paged(from, now, HOUR, limit, |lo, hi| tx.db.player_profile().last_seen_micros().filter(lo..=hi).collect(), |r| r.last_seen_micros),
         "revenue_daily" => paged(from, today, 7, limit, |lo, hi| days(lo, hi).map_or_else(Vec::new, |d| tx.db.revenue_daily().day().filter(d).collect()), |r| r.day as i64),
         "revenue_country_daily" => paged(from, today, 7, limit, |lo, hi| days(lo, hi).map_or_else(Vec::new, |d| tx.db.revenue_country_daily().day().filter(d).collect()), |r| r.day as i64),
@@ -104,24 +120,20 @@ fn page(tx: &ReducerContext, table: &str, from: i64, limit: usize) -> Result<Val
         "paywall_daily" => paged(from, today, 7, limit, |lo, hi| days(lo, hi).map_or_else(Vec::new, |d| tx.db.paywall_daily().day().filter(d).collect()), |r| r.day as i64),
         "paywall_viewer" => paged(from, today, 7, limit, |lo, hi| days(lo, hi).map_or_else(Vec::new, |d| tx.db.paywall_viewer().last_day().filter(d).collect()), |r| r.last_day as i64),
         "purchase_log" => {
-            // Its primary key has no range index: ids are dense (auto_inc, append only; a restart
-            // skips at most a block of the sequence), so look them up one by one until a long run
-            // of misses. `backup.py` compares the rows with `COUNT(*)` and reads the table with
-            // `/sql` when they differ.
+            // Its primary key has no range index: ids are looked up one by one, up to `log_end` (the
+            // sequence skips blocks, the archive takes old rows: gaps of any size), at most
+            // `ID_LOOKUPS` of them per answer. `backup.py` compares the rows with `COUNT(*)` and
+            // reads the table with `/sql` when they differ.
             let mut rows = Vec::new();
-            let mut id = from.max(0) as u64;
-            let mut misses = 0u64;
-            while rows.len() < limit && misses < ID_GAP {
-                match tx.db.purchase_log().id().find(id) {
-                    Some(r) => {
-                        rows.push(row_json(&r));
-                        misses = 0;
-                    }
-                    None => misses += 1,
+            let start = from.max(0) as u64;
+            let mut id = start;
+            while rows.len() < limit && id < log_end && id - start < ID_LOOKUPS {
+                if let Some(r) = tx.db.purchase_log().id().find(id) {
+                    rows.push(row_json(&r));
                 }
                 id += 1;
             }
-            let next = (rows.len() >= limit).then_some(id as i64);
+            let next = (id < log_end).then_some(id as i64);
             (rows, next)
         }
         other => return Err(format!("[ERR_BAD_TABLE] {other} is not read in pages (tables: {})", TABLES.iter().map(|(t, _)| *t).collect::<Vec<_>>().join(", "))),

@@ -193,7 +193,13 @@ fn sweep_google(ctx: &mut impl Ctx, app: &GameApp, start_ms: i64, end_ms: i64, b
 fn revoke_google(ctx: &mut impl Ctx, app: &GameApp, v: &google::Voided) {
     let details = format!("refund sweep: Google voided order={} source={} reason={}", v.order_id, v.source, v.reason);
     ctx.tx(|tx| {
-        let by_order = (!v.order_id.is_empty()).then(|| tx.db.purchase().id().find(purser_core::model::ledger_id(store::GOOGLE, &v.order_id))).flatten();
+        let order_id = purser_core::model::ledger_id(store::GOOGLE, &v.order_id);
+        // An archived order: counted as a late event, never applied to another row of its token.
+        if !v.order_id.is_empty() && crate::archive::shadow(tx, &order_id).is_some() {
+            crate::archive::late_event(tx, &order_id);
+            return None;
+        }
+        let by_order = (!v.order_id.is_empty()).then(|| tx.db.purchase().id().find(order_id.clone())).flatten();
         let row = by_order
             .or_else(|| tx.db.purchase().purchase_token().filter(v.purchase_token.as_str()).max_by_key(|p| p.created_at_micros))
             .filter(|p| p.app_id == app.app_id && status::is_owned(&p.status))?;

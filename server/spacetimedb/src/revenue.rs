@@ -525,7 +525,7 @@ fn set_rebuild_state(tx: &ReducerContext, r: &Rebuild) {
 }
 
 /// The aggregates are being (or are about to be) rebuilt: the report may be incomplete.
-fn rebuilding(tx: &ReducerContext) -> bool {
+pub(crate) fn rebuilding(tx: &ReducerContext) -> bool {
     !rebuild_state(tx).is_idle()
 }
 

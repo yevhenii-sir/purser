@@ -71,18 +71,18 @@ pub fn insert_purchase(tx: &ReducerContext, mut p: Purchase) -> Purchase {
 
 /// Takes an archived ledger row out of the database: the row, its log and its re-check, with a
 /// shadow left in `archived_purchase` (`owner`: the hashed owner). Refuses (false, nothing
-/// changed) a row the worker has work for, a player owns or a subscription runs on. The Overview
-/// counters keep counting it.
+/// changed) a row the worker has work for, and a non-subscription a player owns; an ended period
+/// of a subscription leaves what players own with it. The Overview counters keep counting it.
 pub fn archive_remove(tx: &ReducerContext, id: &str, owner: String) -> bool {
     let Some(p) = tx.db.purchase().id().find(id.to_string()) else {
         return false;
     };
-    if tx.db.pending_purchase().purchase_id().find(id.to_string()).is_some()
-        || tx.db.owned_purchase().purchase_id().find(id.to_string()).is_some()
-        || tx.db.running_subscription().purchase_id().find(id.to_string()).is_some()
-    {
+    let owned = tx.db.owned_purchase().purchase_id().find(id.to_string()).is_some();
+    if tx.db.pending_purchase().purchase_id().find(id.to_string()).is_some() || (owned && p.kind != kind::SUBSCRIPTION) {
         return false;
     }
+    tx.db.owned_purchase().purchase_id().delete(id.to_string());
+    tx.db.running_subscription().purchase_id().delete(id.to_string());
     let logs: Vec<u64> = tx.db.purchase_log().purchase_id().filter(id).map(|l| l.id).collect();
     for log_id in logs {
         tx.db.purchase_log().id().delete(log_id);
@@ -552,6 +552,10 @@ fn latest(rows: impl Iterator<Item = Purchase>) -> Option<Purchase> {
 pub fn find_related(tx: &TxContext, st: &StoreTx) -> Option<Purchase> {
     if let Some(p) = tx.db.purchase().id().find(st.ledger_id()) {
         return Some(p);
+    }
+    // An archived period: what the store says about it is not about the subscription's other rows.
+    if crate::archive::shadow(tx, &st.ledger_id()).is_some() {
+        return None;
     }
     if st.store == store::GOOGLE {
         latest(tx.db.purchase().purchase_token().filter(st.purchase_token.as_str()))
