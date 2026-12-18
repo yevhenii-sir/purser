@@ -33,6 +33,18 @@ jobs:
           sdk=$(grep -m1 'const string Version' unity/com.yevhenii.purser/Runtime/Billing.cs | cut -d'"' -f2)
           echo "tag=$tag crate=$crate upm=$upm sdk=$sdk"
           [ "$tag" = "$crate" ] && [ "$tag" = "$upm" ] && [ "$tag" = "$sdk" ] || { echo "::error::Tag v$tag does not match Cargo.toml ($crate) / package.json ($upm) / PurserInfo.Version ($sdk)"; exit 1; }
+      # A release's migration matches the release before it, and upgrade.py walks releases in semver
+      # order: a tag that is not newer than the latest release (a backport) would break the chain.
+      - name: Releases are linear
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          latest=$(gh release list --exclude-drafts --exclude-pre-releases -L 1 --json tagName -q '.[0].tagName')
+          echo "latest=${latest:-none} tag=$GITHUB_REF_NAME"
+          [ -z "$latest" ] && exit 0
+          first=$(printf '%s\n%s\n' "${latest#v}" "${GITHUB_REF_NAME#v}" | sort -V | head -1)
+          [ "$first" = "${latest#v}" ] && [ "${latest#v}" != "${GITHUB_REF_NAME#v}" ] || { echo "::error::$GITHUB_REF_NAME is not newer than the latest release $latest: releases go out in order (docs/releases.md)"; exit 1; }
       # The release's notes are its sections of both changelogs (docs/releases.md).
       - name: Release notes
         run: |
@@ -43,6 +55,8 @@ jobs:
           workspaces: server
       - name: Build module
         working-directory: server
+        env:
+          PURSER_BUILD: ${{ github.ref_name }}
         run: cargo build -p purser --target wasm32-unknown-unknown --release --locked
       - name: Package
         run: |

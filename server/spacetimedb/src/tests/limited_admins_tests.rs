@@ -484,6 +484,13 @@ fn healthz_reports_a_stopped_worker() {
     assert_eq!((o.http, o.body["status"].as_str(), o.body["worker_age_secs"].as_i64()), (503, Some("worker_stopped"), Some(360)));
 }
 
+#[test]
+fn healthz_reports_the_build() {
+    // Tests are built without PURSER_BUILD: a build that is not a release says "dev".
+    let w = World::new();
+    assert_eq!(health_report(&mut w.ctx()).body["build"], "dev");
+}
+
 // --- Player data: transfers, export, erasure ---
 
 #[test]

@@ -1760,7 +1760,7 @@ fn health_report(ctx: &mut impl Ctx) -> Outcome {
     Outcome::new(
         http,
         json!({
-            "status": status, "version": env!("CARGO_PKG_VERSION"), "worker_age_secs": age,
+            "status": status, "version": env!("CARGO_PKG_VERSION"), "build": crate::BUILD, "worker_age_secs": age,
             "pending_purchases": pending, "due_purchases": queue.due, "oldest_due_secs": oldest_due_secs,
             "queue_drainers": drainers, "stuck_purchases": stuck, "blocked_purchases": blocked,
             "queued_integration_events": outbox, "moving": moving,

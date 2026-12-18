@@ -1223,7 +1223,7 @@ components:
   schemas:
     Health:
       type: object
-      required: [status, version]
+      required: [status, version, build]
       properties:
         status:
           type: string
@@ -1232,6 +1232,12 @@ components:
           type: string
           description: Version of the published module (`purser` crate).
           examples: ["0.9.0"]
+        build:
+          type: string
+          description: >-
+            The release the module was built for (its tag), or `dev` for any other build. Migrations
+            match the exact build a database runs: `upgrade.py` reads this, not `version`.
+          examples: ["v0.16.0", "dev"]
         moving:
           type: [string, "null"]
           enum: [paused, forwarding, null]

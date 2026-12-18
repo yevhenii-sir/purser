@@ -67,6 +67,14 @@ mod support;
 mod web;
 mod xsolla;
 
+/// The release this module was built for (`release.yml` sets `PURSER_BUILD` to the tag, e.g.
+/// `v0.16.0`), or `dev` for any other build. Migrations match the exact build a database runs, so
+/// `upgrade.py` reads this from `/healthz`, not `version`.
+pub const BUILD: &str = match option_env!("PURSER_BUILD") {
+    Some(tag) if !tag.is_empty() => tag,
+    _ => "dev",
+};
+
 pub use alerts::{send_alert, AlertOutbox};
 pub use integrations::{integration, send_integration_event, Integration, IntegrationOutbox, UserAttribution};
 
