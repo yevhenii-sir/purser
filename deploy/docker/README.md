@@ -5,7 +5,7 @@ A SpacetimeDB server with the billing module on one machine, plus an optional [C
 | File | What |
 |---|---|
 | `docker-compose.yml` | `spacetimedb` (the server, `clockworklabs/spacetime:v2.19.0`), `cli` (one-shot SpacetimeDB CLI used by `publish.sh`), `caddy` (optional proxy, profile `proxy`) |
-| `publish.sh` | Downloads `purser.wasm` from GitHub Releases (or takes a local build) and publishes it |
+| `publish.sh` | Downloads `purser.wasm` from GitHub Releases (or takes a local build) and publishes it; upgrades through every release after the database's own |
 | `Caddyfile` | HTTPS for `BILLING_DOMAIN`, only the public paths are proxied |
 | `.env.example` | Settings: database name, domain, versions |
 
@@ -76,7 +76,7 @@ Without Caddy, put any TLS proxy in front of `127.0.0.1:3000` with the same allo
 
 ## Upgrading
 
-- **Module:** run `./publish.sh` again (or with `--release <tag>`). It publishes to the same database and never passes `--delete-data`, so the ledger stays; a release that needs a clean database says so in its notes: back up with `server/backup.py` first and restore after the publish ([Upgrading](../../docs/self-hosting.md#upgrading)).
+- **Module:** run `./publish.sh` again (or with `--release <tag>`). It publishes to the same database and never passes `--delete-data`, so the ledger stays. It reads the release the database runs (`/healthz` → `build`) and publishes every release after it up to the target, in order: a release's migration matches the release before it, so a database three releases behind gets three publishes. After each one it checks the database runs that release; the first step that fails stops with the release the database is on, and running `./publish.sh` again continues from there. Back up the `stdb-server` volume first (below). A database on a build that is not a release (`build: dev`, published with `--wasm`) is refused: publish with `--wasm` again, or see `tools/migration.py`. Databases older than v0.15.0 move with `server/backup.py` and a publish with `--delete-data` ([Upgrading](../../docs/self-hosting.md#upgrading)).
 - **SpacetimeDB:** change `SPACETIMEDB_VERSION` in `.env` (to the version the module release names), then `docker compose pull && docker compose up -d`.
 
 ## Data and backups
