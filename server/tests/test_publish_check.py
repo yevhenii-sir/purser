@@ -26,6 +26,29 @@ class Verdict(unittest.TestCase):
         self.assertIn("--delete-data", text)
         self.assertIn("column purchase.app_id removed", text)
 
+    def test_a_module_with_a_migration_for_this_database(self):
+        plan = "\u25b8 Manual migration from schema 0xab12\n  ~ table purchase"
+        code, text = publish_check.verdict({"AutoMigrate": {"migrate_plan": plan, "break_clients": False}})
+        self.assertEqual(code, 0)
+        self.assertIn("with the module's migration", text)
+        self.assertIn("0xab12", text)
+
+    def test_needs_a_migration_on_a_chain_release_points_to_upgrade(self):
+        code, text = publish_check.verdict({"ManualMigrate": {"reason": "r"}}, build="v0.16.0")
+        self.assertEqual(code, 2)
+        self.assertIn("upgrade.py", text)
+        self.assertNotIn("--delete-data", text)
+
+    def test_needs_a_migration_on_a_dev_build(self):
+        code, text = publish_check.verdict({"ManualMigrate": {"reason": "r"}}, build="dev")
+        self.assertEqual(code, 2)
+        self.assertIn("tools/migration.py generate --db", text)
+
+    def test_a_release_older_than_the_chain_still_needs_delete_data(self):
+        code, text = publish_check.verdict({"ManualMigrate": {"reason": "r"}}, build="v0.1.0")
+        self.assertEqual(code, 2)
+        self.assertIn("--delete-data", text)
+
     def test_an_unknown_answer(self):
         self.assertEqual(publish_check.verdict({"Other": {}})[0], 1)
 
