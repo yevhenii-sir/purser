@@ -119,7 +119,10 @@ games and apps. It is one **SpacetimeDB module** (Rust → wasm) plus a **Unity 
 - `/call/<name>` looks for a reducer first: every **procedure** call logs
   `External attempt to call nonexistent reducer "<name>"`. Harmless; the Logs page hides it.
 - `/sql` has no `SUM` / `GROUP BY`: aggregates are maintained by the module.
-- **`init` does not run on republish** and there is no upgrade hook (see Schema rules).
+- **`init` does not run on republish.** The only code that runs on a publish is a migration whose hash
+  matches the database's module: it runs even when every change is compatible (see Schema rules).
+- `/healthz` reports `build`: the release tag the module was built for (`PURSER_BUILD`, set by
+  `release.yml`; `crate::BUILD`), or `dev`. Migrations match builds, not versions: `upgrade.py` reads it.
 - Outbound HTTP: only from procedures and HTTP handlers, outside a transaction; the procedure waits
   for the reply. `net::send` sets a 10 s timeout (`net::TIMEOUT_SECS`; the host allows up to 180 s and
   uses 30 s by default: the 500 ms in the `spacetimedb` crate docs is outdated). Private addresses
@@ -164,8 +167,26 @@ games and apps. It is one **SpacetimeDB module** (Rust → wasm) plus a **Unity 
 ## Schema rules (no users yet: no legacy, until 1.0)
 
 - Until 1.0 (docs/releases.md: what each version promises) Purser has no production users: change tables the clean way (rename, reorder, retype, remove)
-  instead of keeping legacy columns, `#[default]` attributes or upgrade code. A release whose schema
-  cannot be migrated in place says in both changelogs that it needs a publish with `--delete-data`.
+  instead of keeping legacy columns or `#[default]` attributes.
+- Every release publishes in place over the release before it (CI's end to end starts on the latest
+  release and publishes the new module over it). A change SpacetimeDB cannot migrate by itself needs a
+  **migration** (SpacetimeDB 2.19 custom migrations): `python tools/migration.py generate` writes
+  `src/migration/migration_<hash>.rs` (the old tables, generated: don't edit) and `migrate.rs` (fill in:
+  read `ctx.dropped`, write `ctx.db`; logic that can be pure goes to `purser-core` with tests), then
+  `mod migration;` in `lib.rs`. One migration per release, from the release before it (its hash is that
+  release's whole module); delete it in the release after. A database several releases behind upgrades
+  through each (`server/upgrade.py`), so releases stay linear (`release.yml` refuses an older tag).
+- A temporary migration for a test database `main` was published to (`tools/migration.py generate --db`)
+  is removed before the next release.
+- Big or cold tables (`purchase`, `purchase_log`, `admin_audit`, the daily aggregates, player data)
+  change compatibly (a new table next to them, a column the publish can add); the migration runs in
+  the publish's one transaction. If one cannot, run the e2e upgrade on a seeded ledger of ~100k rows
+  and note the publish time in the commit.
+- A migration that changes `purchase` does not write the derived tables (`pending_purchase`,
+  `owned_purchase`, `running_subscription`, `purchase_count`): it starts `ledger_index::start_reindex`
+  and the worker rebuilds them in batches, as `admin_reindex_ledger` does.
+- The release's **Upgrade:** line says "in place", "in place, with a migration from 0.x.y", or, for
+  databases before `releases.CHAIN_START`, how to keep the data around `--delete-data`.
 - New tables and indexes migrate in place (SpacetimeDB adds indexes automatically).
 - Every table sets `cache_policy` explicitly (`every_table_declares_a_cache_policy`): the default
   becomes `no_requirement` in SpacetimeDB 3.0. Changing a policy migrates in place.

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+**Upgrade:** in place over 0.15.0, on a SpacetimeDB 2.19.0+ server (maincloud is). From this release on, a database several releases behind upgrades with `python upgrade.py --database <your-billing-db>` (Docker: `./publish.sh`), which publishes every release in between, in order.
+
 ### Added
 
 - **Yandex Pay** store (`yandex_pay`, builds on web, Android and iOS): one-time purchases in roubles on Yandex Pay's payment page. `POST /checkout/yandex_pay` creates an order at the product's catalog price (`RUB`), `POST /checkout/yandex_pay/status` answers whether it was granted. Yandex Pay's webhooks (`/notify/yandex_pay/v1/webhook`, a JWT signed with ES256, checked with Yandex Pay's keys and the build's merchant id) make the server read the order back; an open order is also read when the client asks about it and by the worker a few times after the checkout, so a lost webhook does not lose a payment. Full and partial refunds from Yandex Pay are followed, and **Refund** on the purchase page refunds Yandex Pay orders too. Sandbox orders use Yandex Pay's sandbox. Keys `yandex_pay_merchant_id`, `yandex_pay_api_key`, `yandex_pay_tax` (VAT for receipts, optional); a setup check. Subscriptions are not supported. Unity: `YandexPayStoreAdapter`. New tables `yandex_pay_order`, `yandex_pay_key` (migrate in place). See [docs/store-setup.md](docs/store-setup.md#yandex-pay).

@@ -200,24 +200,41 @@ The `spacetimedb` delivery (HTTP) cannot call private addresses (`127.0.0.1`, `1
 
 ## Upgrading
 
-Publish the new `purser.wasm` to the same database name. New tables and indexes are created automatically.
+Every release publishes over the database of the release before it in place. New tables and indexes are created automatically; a release that changes tables in a way SpacetimeDB cannot migrate by itself carries a migration from the release before it, which runs in the same transaction as the publish (an error rolls the publish back: the database stays on its release).
 
-To know beforehand whether a module publishes in place, ask the server. Nothing is published. Run it from `server/`, as the database owner:
+A migration matches the exact module of the release before it, so a database several releases behind publishes every release in between, in order. `upgrade.py` does that. Run it from `server/`, as the database owner:
+
+```bash
+python upgrade.py --server maincloud --database <your-billing-db> --dry-run   # the steps, nothing changes
+python upgrade.py --server maincloud --database <your-billing-db>             # to the latest release
+python upgrade.py --server maincloud --database <your-billing-db> --to v0.17.0
+```
+
+It reads the release the database runs (`/healthz` → `build`), backs the database up with `backup.py` into `backups/<UTC date>-<release>` (`--backup-dir` to change, `--no-backup` to skip), then for each release: downloads `purser.wasm` and checks its sha256, asks the server whether it publishes in place, publishes it and checks the database runs it. It exits with:
+
+- **0**: the database runs the target release (or already did);
+- **1**: it stopped at a step and says why and which release the database is on. That release is whole and running: fix the cause and run the command again, it continues from there;
+- **2**: refused: the database runs a build that is not a release (`build: dev`, see below), a release older than 0.15.0 (see [Databases before 0.15.0](#databases-before-0150)), or the target is not a release.
+
+With Docker, `./publish.sh` does the same ([deploy/docker](../deploy/docker/README.md)).
+
+To ask the server about one module without publishing anything:
 
 ```bash
 python publish_check.py --server maincloud --database <your-billing-db> --wasm purser.wasm
 ```
 
-It prints SpacetimeDB's migration plan and exits with:
+It prints the release the database runs and SpacetimeDB's migration plan, and exits with **0** (publishes in place, by itself or with the module's migration) or **2** (it does not: it says whether to run `upgrade.py`, generate a migration, or use `--delete-data`).
 
-- **0**: publish normally;
-- **2**: the release needs `--delete-data`. Back up and restore as below.
+**A database `main` was published to** (a test database) runs a build no release matches (`build: dev`). Before publishing a module that needs a migration to it, generate a temporary one from what it runs: `python tools/migration.py generate --db maincloud/<your-test-db>` (see AGENTS.md, Schema rules).
+
+**Going back.** A migration cannot be undone. To return to the release you had, restore the backup `upgrade.py` took onto that release's `purser.wasm`: publish it with `--delete-data`, then `backup.py restore` the backup (as below).
 
 A locked database (`spacetime lock`) refuses `--delete-data` until you unlock it.
 
-### Releases that need `--delete-data`
+### Databases before 0.15.0
 
-A release whose notes say it needs `--delete-data` changes tables in a way SpacetimeDB cannot migrate in place.
+In-place upgrades start at 0.15.0. A database on an older release changes tables in a way SpacetimeDB cannot migrate in place: keep the data with a backup around a publish with `--delete-data`.
 
 !!! warning
     Publishing with `--delete-data` deletes the data. Keep it with a backup around the publish. Run these from `server/`, as the database owner:
