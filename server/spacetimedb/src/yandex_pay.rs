@@ -471,7 +471,7 @@ pub fn handle_webhook(ctx: &mut impl Ctx, token: &str) -> Answer {
     };
     // The order the token names, read before its signature is checked: it says which build and
     // environment the token must come from. Nothing is done before the check.
-    let claimed = token.split('.').nth(1).and_then(|p| purser_core::jwt::b64_decode_any(p)).and_then(|b| serde_json::from_slice::<Value>(&b).ok()).unwrap_or(Value::Null);
+    let claimed = token.split('.').nth(1).and_then(purser_core::jwt::b64_decode_any).and_then(|b| serde_json::from_slice::<Value>(&b).ok()).unwrap_or(Value::Null);
     let claimed_order = ya::parse_webhook(&claimed).order_id;
     if !ya::valid_order_id(&claimed_order) {
         // Not one of ours (the merchant may sell elsewhere too): acknowledged so it is not retried.
