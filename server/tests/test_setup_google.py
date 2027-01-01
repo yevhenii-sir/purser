@@ -58,6 +58,17 @@ class MainTest(unittest.TestCase):
         self.assertEqual(out.count("Left to do"), 1)
         self.assertNotIn("ya29.test-token", out)
 
+    def test_keys_for_the_builds_only_go_to_every_call(self):
+        with FakeServer() as s:
+            for i in range(25):
+                s.add_app(f"com.example.g{i:02}", "android", account="studio")
+            code, out = self.run_main("--new-key", "--key-for", "builds")
+        self.assertEqual(code, 0, out)
+        requests = [json.loads(c[1]) for c in s.calls if c[0] == "admin_setup_google"]
+        self.assertEqual([r["key_for"] for r in requests], ["builds", "builds"])
+        # Every build gets a key of its own: each call creates one.
+        self.assertEqual([r["new_key"] for r in requests], [True, True])
+
     def test_a_failed_call_stops_and_names_what_is_left(self):
         with FakeServer() as s:
             for i in range(30):

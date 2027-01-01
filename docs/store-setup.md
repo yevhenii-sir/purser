@@ -44,7 +44,7 @@ python setup_google.py --project <your-cloud-project>             # every Google
 The setup does the following:
 
 - It enables the IAM, Pub/Sub and Google Play Developer APIs.
-- It creates the service account `purser-billing@<project>.iam.gserviceaccount.com` and its JSON key. The key is stored as `google_service_account_json` and never written to a file. `--new-key` replaces it.
+- It creates the service account `purser-billing@<project>.iam.gserviceaccount.com` and its JSON key. The key is stored as `google_service_account_json` in the builds' developer account (the key every build of that account reads, unless a build has its own) and never written to a file. `--new-key` (the dialog: "Create a new key even if one is stored") replaces it. When other builds use the stored key and it belongs to another service account (a setup run with another Cloud project), the setup does not replace it until you choose: **These builds only** (`--key-for builds`) stores the new key for the builds being set up, each in its own scope, and the others keep their account; **Every build of the developer account** (`--key-for account`) replaces the shared key, so the builds listed move to the new account, which then needs their permissions in Play Console. The admin audit log says which account a key replaced.
 - It creates the topic, with `google-play-developer-notifications@system.gserviceaccount.com` as **Pub/Sub Publisher**. Existing bindings are kept.
 - Per build, it creates the RTDN push subscription, authenticated as the build's service account. An existing subscription without authentication, or with another account or audience, is changed.
 

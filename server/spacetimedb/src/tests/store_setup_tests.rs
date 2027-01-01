@@ -285,6 +285,82 @@ mod cases {
         assert!(credential(&w, config::DEFAULT_SCOPE, secret_name::GOOGLE_SERVICE_ACCOUNT_JSON).unwrap().contains("\"private_key\":\"unused\""));
     }
 
+    const OTHER_APP: &str = "google:com.studio.other";
+    const OLD_ACCOUNT: &str = "purser-billing@old-project.iam.gserviceaccount.com";
+
+    /// [`google_world`] whose shared key belongs to another project's account, read by a second
+    /// Google Play build as well.
+    fn shared_key_world() -> World {
+        let w = google_world();
+        let key = json!({ "type": "service_account", "client_email": OLD_ACCOUNT, "private_key": "old" });
+        w.set_secret(secret_name::GOOGLE_SERVICE_ACCOUNT_JSON, &key.to_string());
+        w.write(|tx| {
+            let mut other = tx.db.game_app().app_id().find(APP.to_string()).unwrap();
+            other.app_id = OTHER_APP.into();
+            other.store_app_id = "com.studio.other".into();
+            other.game_key = "other".into();
+            tx.db.game_app().insert(other);
+        });
+        w
+    }
+
+    fn audit_details(w: &World) -> Vec<String> {
+        use crate::access::admin_audit;
+        w.read(|tx| tx.db.admin_audit().iter().filter(|a| a.action == "admin_setup_google").map(|a| format!("{} {}", a.target, a.detail)).collect())
+    }
+
+    #[test]
+    fn a_new_key_does_not_replace_the_one_other_builds_use_without_a_choice() {
+        let w = shared_key_world();
+        let dry = setup_google(&mut w.ctx(), &google_input(json!({ "new_key": true, "dry_run": true }))).unwrap();
+        assert!(actions(&dry).contains(&"key shared".to_string()), "{dry}");
+        assert_eq!(dry["key_shared"], json!([{ "app_id": OTHER_APP, "email": OLD_ACCOUNT }]), "{dry}");
+
+        let e = setup_google(&mut w.ctx(), &google_input(json!({ "new_key": true }))).unwrap_err();
+        assert!(e.contains("ERR_KEY_SHARED") && e.contains(OTHER_APP) && e.contains(OLD_ACCOUNT), "{e}");
+        assert_eq!(w.calls("POST ") + w.calls("PUT "), 0, "refused before anything is created");
+        assert!(credential(&w, config::DEFAULT_SCOPE, secret_name::GOOGLE_SERVICE_ACCOUNT_JSON).unwrap().contains(OLD_ACCOUNT));
+    }
+
+    #[test]
+    fn a_new_key_for_these_builds_only_is_stored_in_their_own_scope() {
+        let w = shared_key_world();
+        let v = setup_google(&mut w.ctx(), &google_input(json!({ "new_key": true, "key_for": "builds" }))).unwrap();
+        assert_eq!(v["ok"], true, "{v}");
+        assert!(credential(&w, APP, secret_name::GOOGLE_SERVICE_ACCOUNT_JSON).unwrap().contains("purser-billing@my-game"));
+        assert!(credential(&w, config::DEFAULT_SCOPE, secret_name::GOOGLE_SERVICE_ACCOUNT_JSON).unwrap().contains(OLD_ACCOUNT), "the other build keeps its account");
+        let sub = last_call(&w, "PUT https://pubsub.googleapis.com/v1/projects/my-game/subscriptions/purser-com.studio.game");
+        assert!(sub.contains(&setup_account()), "the build's pushes are signed as its new account: {sub}");
+        assert!(audit_details(&w).iter().any(|a| a.starts_with(&format!("{APP}/google_service_account_json created"))), "{:?}", audit_details(&w));
+    }
+
+    #[test]
+    fn a_new_key_for_every_build_replaces_the_shared_one_and_says_so() {
+        let w = shared_key_world();
+        let v = setup_google(&mut w.ctx(), &google_input(json!({ "new_key": true, "key_for": "account" }))).unwrap();
+        assert_eq!(v["ok"], true, "{v}");
+        assert!(credential(&w, config::DEFAULT_SCOPE, secret_name::GOOGLE_SERVICE_ACCOUNT_JSON).unwrap().contains("purser-billing@my-game"));
+        let replaced = format!("default/google_service_account_json replaced {OLD_ACCOUNT} with {}", setup_account());
+        assert!(audit_details(&w).contains(&replaced), "{:?}", audit_details(&w));
+    }
+
+    #[test]
+    fn a_new_key_of_the_same_account_replaces_it_for_everyone() {
+        // google_world's key is the setup's own account: a rotation moves nobody.
+        let w = google_world();
+        w.write(|tx| {
+            let mut other = tx.db.game_app().app_id().find(APP.to_string()).unwrap();
+            other.app_id = OTHER_APP.into();
+            other.store_app_id = "com.studio.other".into();
+            tx.db.game_app().insert(other);
+        });
+        let v = setup_google(&mut w.ctx(), &google_input(json!({ "new_key": true }))).unwrap();
+        assert_eq!(v["ok"], true, "{v}");
+        assert!(actions(&v).contains(&"key created".to_string()), "{v}");
+        let key = credential(&w, config::DEFAULT_SCOPE, secret_name::GOOGLE_SERVICE_ACCOUNT_JSON).unwrap();
+        assert!(key.contains("BEGIN PRIVATE KEY") && !key.contains("\"unused\""), "the new key replaced the old one in place");
+    }
+
     #[test]
     fn google_setup_checks_its_input_and_explains_refusals() {
         let w = google_world();

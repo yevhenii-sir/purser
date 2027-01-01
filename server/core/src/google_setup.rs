@@ -273,6 +273,53 @@ pub fn manual_steps(email: &str, topic_path: &str) -> Vec<String> {
 }
 
 /// IAM's answer to a key creation for the setup's service account (a fake key file).
+/// Where the setup's key goes when other builds read the key it would replace (`key_for` of the
+/// request).
+pub mod key_for {
+    /// The builds of the setup only, each in its own scope.
+    pub const BUILDS: &str = "builds";
+    /// The scope of the developer account: every build reading it moves to the new account.
+    pub const ACCOUNT: &str = "account";
+}
+
+/// A Google Play build outside the setup that reads the key the setup would store, and the
+/// service account it uses now (empty: it has no key).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Reader {
+    pub app_id: String,
+    pub email: String,
+}
+
+/// What the setup does with the service account key.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum KeyPlan {
+    /// A key is stored where it would go: nothing changes.
+    Keep,
+    /// A new key is stored: in the account's scope, or in each build's own scope.
+    Write { per_build: bool },
+    /// A key of another service account would replace the one these builds use: the admin chooses
+    /// [`key_for`] first.
+    Shared { switching: Vec<Reader> },
+}
+
+/// The setup's key plan. `has_scope_key`: a key is stored in the account's scope;
+/// `builds_have_keys`: every build of the setup has a key of its own; `email`: the setup's
+/// service account; `others`: the builds outside the setup that would read a key stored in the
+/// account's scope.
+pub fn key_plan(key_for: &str, new_key: bool, has_scope_key: bool, builds_have_keys: bool, email: &str, others: &[Reader]) -> Result<KeyPlan, String> {
+    match key_for {
+        key_for::BUILDS => Ok(if builds_have_keys && !new_key { KeyPlan::Keep } else { KeyPlan::Write { per_build: true } }),
+        "" | key_for::ACCOUNT => {
+            if has_scope_key && !new_key {
+                return Ok(KeyPlan::Keep);
+            }
+            let switching: Vec<Reader> = others.iter().filter(|r| !r.email.is_empty() && r.email != email).cloned().collect();
+            Ok(if switching.is_empty() || key_for == key_for::ACCOUNT { KeyPlan::Write { per_build: false } } else { KeyPlan::Shared { switching } })
+        }
+        other => Err(format!("[ERR_BAD_JSON] key_for is \"{}\" or \"{}\", not \"{other}\"", key_for::BUILDS, key_for::ACCOUNT)),
+    }
+}
+
 #[cfg(any(test, feature = "testing"))]
 pub fn testing_key_answer(project: &str) -> String {
     let file = json!({ "type": "service_account", "client_email": service_account_email(project), "private_key": "-----BEGIN PRIVATE KEY-----\n" });
@@ -282,6 +329,31 @@ pub fn testing_key_answer(project: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn reader(app_id: &str, email: &str) -> Reader {
+        Reader { app_id: app_id.into(), email: email.into() }
+    }
+
+    #[test]
+    fn a_key_other_builds_use_is_not_replaced_without_a_choice() {
+        let new = "purser-billing@b.iam.gserviceaccount.com";
+        let old = "purser-billing@a.iam.gserviceaccount.com";
+        let others = [reader("google:x", old), reader("google:y", new), reader("google:z", "")];
+        // Nothing stored where the key goes: stored there.
+        assert_eq!(key_plan("", false, false, false, new, &[]), Ok(KeyPlan::Write { per_build: false }));
+        // A stored key is kept unless a new one is asked for.
+        assert_eq!(key_plan("", false, true, false, new, &others), Ok(KeyPlan::Keep));
+        // A new key of another account would move x: refused until the admin chooses.
+        assert_eq!(key_plan("", true, true, false, new, &others), Ok(KeyPlan::Shared { switching: vec![reader("google:x", old)] }));
+        assert_eq!(key_plan(key_for::ACCOUNT, true, true, false, new, &others), Ok(KeyPlan::Write { per_build: false }), "every build, said so");
+        assert_eq!(key_plan(key_for::BUILDS, true, true, false, new, &others), Ok(KeyPlan::Write { per_build: true }));
+        // A new key of the same account (a rotation) moves nobody; builds without a key just get one.
+        assert_eq!(key_plan("", true, true, false, new, &others[1..]), Ok(KeyPlan::Write { per_build: false }));
+        // Keys of their own: kept unless a new one is asked for.
+        assert_eq!(key_plan(key_for::BUILDS, false, true, true, new, &others), Ok(KeyPlan::Keep));
+        assert_eq!(key_plan(key_for::BUILDS, false, true, false, new, &others), Ok(KeyPlan::Write { per_build: true }));
+        assert!(key_plan("everyone", true, true, false, new, &others).unwrap_err().contains("key_for"));
+    }
 
     #[test]
     fn ids_are_checked() {

@@ -16,6 +16,7 @@ PURSER_TOKEN set):
     python setup_google.py --project my-cloud-project              # every Google Play build
     python setup_google.py --project my-cloud-project --package com.example.mygame   # one build
     python setup_google.py --project my-cloud-project --new-key    # replace the service account key
+    python setup_google.py --project other-project --new-key --key-for builds   # a key for these builds only
 
 `--package` (repeatable) names a build by its package name: the Google Play build google:<package>.
 The builds must exist already (admin page, seed.py or bulk_setup.py). The module takes at most 20
@@ -142,6 +143,9 @@ def main(argv=None):
     p.add_argument("--scope", help="where google_service_account_json goes (default: the builds' developer account, else default)")
     p.add_argument("--topic", default="play-billing", help="Pub/Sub topic name (default: play-billing)")
     p.add_argument("--new-key", action="store_true", help="create and store a new service account key")
+    p.add_argument("--key-for", choices=["builds", "account"],
+                   help="when other builds use the stored key and the new one is of another service account: "
+                        "store it for these builds only, or for every build of the account (they move to it)")
     p.add_argument("--dry-run", action="store_true", help="print what would change, change nothing")
     a = p.parse_args(argv)
     if not a.database or a.database.startswith("<"):
@@ -165,11 +169,14 @@ def main(argv=None):
             print(f"Builds: {', '.join(app_ids)}")
         request = {"project": a.project, "app_ids": app_ids, "access_token": access_token, "topic": a.topic,
                    "route": route,
-                   # One new key per account: the later calls of the account find it.
-                   "new_key": a.new_key and first,
+                   # One new key per account: the later calls of the account find it. Keys of the
+                   # builds' own are made by every call.
+                   "new_key": a.new_key and (first or a.key_for == "builds"),
                    "dry_run": a.dry_run}
         if a.scope:
             request["scope"] = a.scope
+        if a.key_for:
+            request["key_for"] = a.key_for
         r, err = setup(base, a.database, tok, request)
         request.pop("access_token", None)
         if err:

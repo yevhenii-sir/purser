@@ -6,6 +6,7 @@ import { Checkbox } from "@/components/ui/checkbox"
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { DialogBody, ErrorBox, Field, Mono, Tone } from "@/components/common"
 import { SecretField } from "@/components/secret-field"
 import { proc } from "@/lib/api"
@@ -75,10 +76,15 @@ export function StoreSetupButton({ app, base, onDone }: { app: GameApp; base: st
 }
 
 type Step = { step: string; action: string; detail: string }
-type GoogleResult = { ok: boolean; dry_run: boolean; service_account: string; scope: string; topic: string; steps: Step[]; manual: string[] }
+type KeyReader = { app_id: string; email: string }
+type GoogleResult = {
+  ok: boolean; dry_run: boolean; service_account: string; scope: string; topic: string; steps: Step[]; manual: string[]
+  /** Builds outside the setup that use the key a new one would replace, with their service account now. */
+  key_shared?: KeyReader[]
+}
 
 const TONE: Record<string, "ok" | "warn" | "bad" | "muted"> = {
-  created: "ok", updated: "ok", exists: "muted", pending: "warn", failed: "bad",
+  created: "ok", updated: "ok", exists: "muted", pending: "warn", failed: "bad", shared: "warn",
 }
 
 /** Google Cloud side of Google Play, run with a one-time access token of the project's owner. */
@@ -95,6 +101,9 @@ function GoogleSetup({ apps, base, onClose }: { apps: GameApp[]; base: string; o
   const [token, setToken] = useState("")
   const [topic, setTopic] = useState("play-billing")
   const [newKey, setNewKey] = useState(false)
+  // Where a new key goes when other builds use the one it would replace: asked once the server says so.
+  const [keyFor, setKeyFor] = useState("")
+  const [shared, setShared] = useState<KeyReader[] | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [result, setResult] = useState<GoogleResult | null>(null)
@@ -106,12 +115,22 @@ function GoogleSetup({ apps, base, onClose }: { apps: GameApp[]; base: string; o
     try {
       const r = await proc<GoogleResult>("admin_setup_google", JSON.stringify({
         project: project.trim(), app_ids: apps.map((a) => a.app_id), access_token: token.trim(), topic: topic.trim(),
-        route: base, new_key: newKey, dry_run: dryRun,
+        route: base, new_key: newKey, dry_run: dryRun, ...(keyFor ? { key_for: keyFor } : {}),
       }))
       setResult(r)
+      if (r.key_shared?.length) {
+        setShared(r.key_shared)
+        if (!keyFor) setKeyFor("builds")
+      }
       if (!dryRun) setChanged(true)
     } catch (e) {
-      setError(errorText(e))
+      const text = errorText(e)
+      setError(text)
+      // Refused to replace a key other builds use: offer the choice (the safe one first).
+      if (text.includes("ERR_KEY_SHARED")) {
+        if (!shared) setShared([])
+        if (!keyFor) setKeyFor("builds")
+      }
     }
     setBusy(false)
   }
@@ -143,6 +162,22 @@ function GoogleSetup({ apps, base, onClose }: { apps: GameApp[]; base: string; o
             <Checkbox checked={newKey} onCheckedChange={(v) => setNewKey(v === true)} /> Create a new key even if one is stored
           </Label>
         </div>
+        {shared && (
+          <Field
+            label="Where the new key goes"
+            hint={shared.length > 0
+              ? <>Other builds use the stored key: {shared.map((r) => `${r.app_id} (${r.email})`).join(", ")}. &quot;Every build&quot; moves them to {result?.service_account || "the new service account"}, which then needs their permissions in Play Console.</>
+              : "Other builds use the stored key (see the message above)."}
+          >
+            <Select value={keyFor} onValueChange={setKeyFor}>
+              <SelectTrigger className="w-full sm:w-96"><SelectValue /></SelectTrigger>
+              <SelectContent>
+                <SelectItem value="builds">{apps.length === 1 ? "This build only" : "These builds only"} (a key of their own)</SelectItem>
+                <SelectItem value="account">Every build of the developer account</SelectItem>
+              </SelectContent>
+            </Select>
+          </Field>
+        )}
         {error && <ErrorBox error={error} />}
         {result && (
           <div className="space-y-3">

@@ -8,6 +8,7 @@ use crate::ctx::Ctx;
 use crate::net::{self, bearer, HttpResult};
 use crate::{settings, stores, GameApp};
 use crate::credential;
+use crate::game_app;
 use purser_core::catalog::apple;
 use purser_core::doctor::{Level, Verdict};
 use purser_core::google_setup as gs;
@@ -16,7 +17,7 @@ use purser_core::roles::Cap;
 use purser_core::stripe as st;
 use serde::Deserialize;
 use serde_json::{json, Value};
-use spacetimedb::{ProcedureContext, ReducerContext};
+use spacetimedb::{ProcedureContext, ReducerContext, Table};
 
 /// The server's public route base: the `public_base_url` setting, else what the admin page sees.
 fn public_base(tx: &ReducerContext, from_page: &str) -> Result<String, String> {
@@ -255,6 +256,10 @@ struct GoogleSetup {
     route: String,
     #[serde(default)]
     new_key: bool,
+    /// Where a new key goes when other builds read the one it would replace
+    /// (`purser_core::google_setup::key_for`).
+    #[serde(default)]
+    key_for: String,
     #[serde(default)]
     dry_run: bool,
 }
@@ -295,13 +300,44 @@ fn exists(res: &HttpResult) -> Result<bool, String> {
     }
 }
 
-/// Stores a secret the setup created, checking the admin again in the writing transaction.
+/// The service account a key file names.
+fn key_account(file: &str) -> Option<String> {
+    purser_core::jwt::GoogleServiceAccount::from_json(file).ok().map(|sa| sa.client_email)
+}
+
+/// Stores a key the setup created, checking the admin again in the writing transaction; the audit
+/// says whether it replaced one, and which account it replaced.
 fn store_secret(ctx: &mut impl Ctx, scope: &str, name: &str, value: String) -> Result<(), String> {
     ctx.tx(|tx| {
         let who = crate::access::require(tx, Cap::Secrets)?;
-        crate::access::audit(tx, &who, "admin_setup_google", &format!("{scope}/{name}"), "created");
+        let old = tx.db.credential().key().find(config::credential_key(scope, name)).map(|c| c.value);
+        let detail = match old.as_deref().map(|v| (key_account(v), key_account(&value))) {
+            None => "created".to_string(),
+            Some((Some(a), Some(b))) if a != b => format!("replaced {a} with {b}"),
+            Some(_) => "replaced".to_string(),
+        };
+        crate::access::audit(tx, &who, "admin_setup_google", &format!("{scope}/{name}"), &detail);
         crate::put_credential(tx, scope, name, value.clone())
     })
+}
+
+/// The Google Play builds outside `chosen` that would read a key stored in `scope` (their own scope
+/// and their account's hold none before it), with the account they use now.
+fn readers_of(tx: &spacetimedb::TxContext, scope: &str, chosen: &[GameApp]) -> Vec<gs::Reader> {
+    let has = |s: &str| tx.db.credential().key().find(config::credential_key(s, secret_name::GOOGLE_SERVICE_ACCOUNT_JSON)).is_some_and(|c| !c.value.is_empty());
+    tx.db
+        .game_app()
+        .iter()
+        .filter(|b| config::app_store(b).id == store::GOOGLE && !chosen.iter().any(|a| a.app_id == b.app_id))
+        .filter(|b| {
+            let order = [b.app_id.as_str(), b.account.as_str(), config::DEFAULT_SCOPE];
+            order.iter().find(|s| **s == scope || has(s)).is_some_and(|s| *s == scope)
+        })
+        .map(|b| gs::Reader {
+            email: config::secret(tx, &b, secret_name::GOOGLE_SERVICE_ACCOUNT_JSON).and_then(|s| key_account(&s.value)).unwrap_or_default(),
+            app_id: b.app_id,
+        })
+        .collect()
 }
 
 /// Enables the APIs, creates the service account, its key (stored as
@@ -319,7 +355,7 @@ pub fn setup_google(ctx: &mut impl Ctx, input: &str) -> Result<Value, String> {
         return Err("name 1 to 20 Google Play builds".into());
     }
     let (p, token, dry) = (req.project.as_str(), req.access_token.as_str(), req.dry_run);
-    let (apps, base, scope, has_key) = ctx.tx(|tx| {
+    let (apps, base, scope, stored, plan) = ctx.tx(|tx| {
         let who = crate::access::require(tx, Cap::Secrets)?;
         crate::access::audit(tx, &who, "admin_setup_google", p, &req.app_ids.join(","));
         let mut apps = Vec::new();
@@ -339,10 +375,29 @@ pub fn setup_google(ctx: &mut impl Ctx, input: &str) -> Result<Value, String> {
         } else {
             apps[0].account.clone()
         };
-        let has_key = tx.db.credential().key().find(config::credential_key(&scope, secret_name::GOOGLE_SERVICE_ACCOUNT_JSON)).is_some();
-        Ok::<_, String>((apps, public_base(tx, &req.route)?, scope, has_key))
+        let key_of = |s: &str| tx.db.credential().key().find(config::credential_key(s, secret_name::GOOGLE_SERVICE_ACCOUNT_JSON)).map(|c| c.value);
+        let stored = key_of(&scope);
+        let builds_have_keys = apps.iter().all(|a| key_of(&a.app_id).is_some());
+        let others = readers_of(tx, &scope, &apps);
+        let plan = gs::key_plan(&req.key_for, req.new_key, stored.is_some(), builds_have_keys, &gs::service_account_email(p), &others)?;
+        Ok::<_, String>((apps, public_base(tx, &req.route)?, scope, stored.map(|v| key_account(&v).unwrap_or_default()), plan))
     })?;
     let email = gs::service_account_email(p);
+    let key_name = format!("{scope}/{}", secret_name::GOOGLE_SERVICE_ACCOUNT_JSON);
+    // A key other builds use is never replaced by one of another account without a choice.
+    let shared: Vec<Value> = match &plan {
+        gs::KeyPlan::Shared { switching } => switching.iter().map(|r| json!({ "app_id": r.app_id, "email": r.email })).collect(),
+        _ => Vec::new(),
+    };
+    if !shared.is_empty() && !dry {
+        let list: Vec<String> = shared.iter().map(|r| format!("{} ({})", r["app_id"].as_str().unwrap_or(""), r["email"].as_str().unwrap_or(""))).collect();
+        return Err(format!(
+            "[ERR_KEY_SHARED] {key_name} is the key of other builds too: {}. Choose key_for \"{}\" (the new key for these builds only) or \"{}\" (they move to {email} as well)",
+            list.join(", "),
+            gs::key_for::BUILDS,
+            gs::key_for::ACCOUNT
+        ));
+    }
     let topic_path = gs::topic_path(p, &topic);
     let mut steps = Steps(Vec::new());
     let result = |steps: Steps, ok: bool| {
@@ -354,6 +409,7 @@ pub fn setup_google(ctx: &mut impl Ctx, input: &str) -> Result<Value, String> {
             "topic": topic_path,
             "steps": steps.0,
             "manual": gs::manual_steps(&email, &topic_path),
+            "key_shared": shared,
         })
     };
 
@@ -388,16 +444,34 @@ pub fn setup_google(ctx: &mut impl Ctx, input: &str) -> Result<Value, String> {
         google_ok(ctx, token, "POST", &gs::create_service_account_url(p), Some(gs::create_service_account_body()))?;
         steps.add("service_account", "created", email.clone());
     }
-    let key_name = format!("{scope}/{}", secret_name::GOOGLE_SERVICE_ACCOUNT_JSON);
-    if has_key && !req.new_key {
-        steps.add("key", "exists", format!("{key_name} is stored (a new key replaces it)"));
-    } else if dry {
-        steps.add("key", "would_create", format!("a key of {email}, stored as {key_name}"));
-    } else {
-        let res = google_ok(ctx, token, "POST", &gs::keys_url(p), Some(gs::create_key_body()))?;
-        let file = gs::parse_key(&res.body, &email)?;
-        store_secret(ctx, &scope, secret_name::GOOGLE_SERVICE_ACCOUNT_JSON, file)?;
-        steps.add("key", "created", format!("stored as {key_name}"));
+    let build_keys = || apps.iter().map(|a| format!("{}/{}", a.app_id, secret_name::GOOGLE_SERVICE_ACCOUNT_JSON)).collect::<Vec<_>>().join(", ");
+    match &plan {
+        gs::KeyPlan::Keep if req.key_for == gs::key_for::BUILDS => steps.add("key", "exists", "every build has a key of its own (a new key replaces them)"),
+        gs::KeyPlan::Keep => {
+            let of = stored.as_deref().filter(|e| !e.is_empty()).map(|e| format!(" ({e})")).unwrap_or_default();
+            steps.add("key", "exists", format!("{key_name} is stored{of} (a new key replaces it)"));
+        }
+        gs::KeyPlan::Shared { .. } => {
+            steps.add("key", "shared", format!("{key_name} is the key of other builds too: choose where the new key goes"));
+        }
+        gs::KeyPlan::Write { per_build } => {
+            let target = if *per_build { build_keys() } else { key_name.clone() };
+            if dry {
+                let replaces = stored.as_deref().filter(|e| !*per_build && !e.is_empty() && *e != email).map(|e| format!(", replacing {e}")).unwrap_or_default();
+                steps.add("key", "would_create", format!("a key of {email}, stored as {target}{replaces}"));
+            } else {
+                let res = google_ok(ctx, token, "POST", &gs::keys_url(p), Some(gs::create_key_body()))?;
+                let file = gs::parse_key(&res.body, &email)?;
+                if *per_build {
+                    for a in &apps {
+                        store_secret(ctx, &a.app_id, secret_name::GOOGLE_SERVICE_ACCOUNT_JSON, file.clone())?;
+                    }
+                } else {
+                    store_secret(ctx, &scope, secret_name::GOOGLE_SERVICE_ACCOUNT_JSON, file)?;
+                }
+                steps.add("key", "created", format!("stored as {target}"));
+            }
+        }
     }
 
     // Topic and Google Play's publisher grant
@@ -428,10 +502,14 @@ pub fn setup_google(ctx: &mut impl Ctx, input: &str) -> Result<Value, String> {
     }
 
     // A push subscription per build, signed as the service account the build's key names (the
-    // setup's account until a key is stored).
+    // setup's account until a key is stored, or once a dry run's key would be).
+    let writes = matches!(plan, gs::KeyPlan::Write { .. });
     let accounts: Vec<String> = ctx.tx(|tx| {
         apps.iter()
             .map(|a| {
+                if dry && writes {
+                    return email.clone();
+                }
                 config::secret(tx, a, secret_name::GOOGLE_SERVICE_ACCOUNT_JSON)
                     .and_then(|s| purser_core::jwt::GoogleServiceAccount::from_json(&s.value).ok())
                     .map_or_else(|| email.clone(), |sa| sa.client_email)

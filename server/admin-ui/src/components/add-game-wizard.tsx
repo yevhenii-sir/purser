@@ -136,6 +136,8 @@ function Wizard({ existing, onClose, onChange }: { existing?: AppGroup; onClose:
         }
       : INITIAL)
   const [busy, setBusy] = useState(false)
+  /** The app's builds when the wizard opened (ones taken out of the list are deleted on Next). */
+  const savedBuilds: GameApp[] = existing?.apps || []
   /** The key was typed (or the app exists): the name no longer changes it. */
   const [keyTyped, setKeyTyped] = useState(!!existing)
   const savedName = useRef(existing && existing.name !== existing.key ? existing.name : "")
@@ -227,6 +229,15 @@ function Wizard({ existing, onClose, onChange }: { existing?: AppGroup; onClose:
         const dup = keys.find((k, i) => keys.indexOf(k) !== i)
         if (dup) throw new Error(`Two ${storeById(dup.split(":")[0])?.name || ""} builds are ${dup.slice(dup.indexOf(":") + 1)}: a store has one build per id`)
         if (builds.some((b) => /[/:?&# ]/.test(b.store_app_id.trim()))) throw new Error("App ids must not contain '/', ':', '?', '&', '#' or spaces")
+        // Saved builds taken out of the list (removed, or their id cleared or changed) are deleted, once confirmed.
+        const removed = savedBuilds.filter((a) => !keys.includes(a.app_id) && (known || []).some((k) => k.app_id === a.app_id))
+        if (removed.length) {
+          const names = removed.map((a) => `${buildLabel(a)} ${a.store_app_id}`).join(", ")
+          if (!window.confirm(`Delete ${removed.length === 1 ? "the build" : "the builds"} ${names}? ${removed.length === 1 ? "Its" : "Their"} products and purchase ledger are kept.`)) return
+          for (const a of removed) await call("admin_delete_game_app", a.app_id)
+          onChange()
+          appsChanged()
+        }
         const s = {
           ...w,
           builds: w.builds.map((b) => ({ ...b, store_app_id: b.store_app_id.trim(), account: b.account || "default" })),
@@ -470,7 +481,7 @@ function Wizard({ existing, onClose, onChange }: { existing?: AppGroup; onClose:
                       <Field label="Developer account">
                         <AccountSelect value={b.account} accounts={allAccounts} onChange={(v) => setBuild(i, { account: v })} />
                       </Field>
-                      <Button variant="ghost" size="icon" aria-label="Remove build" disabled={!!existing?.apps.some((a) => a.app_id === keyOf(b))}
+                      <Button variant="ghost" size="icon" aria-label="Remove build"
                         onClick={() => setW((s) => ({ ...s, builds: s.builds.filter((_, j) => j !== i) }))}>
                         <Trash2Icon />
                       </Button>
